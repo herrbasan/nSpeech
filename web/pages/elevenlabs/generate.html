@@ -156,9 +156,15 @@ function init(element, params, nui) {
         window.nspeech.client.listVoices('elevenlabs')
             .then(function(d) {
                 var voices = d.voices || [];
-                var cloned = [], langMap = {};
+                var presets = [], cloned = [], langMap = {};
                 for (var i = 0; i < voices.length; i++) {
                     var v = voices[i];
+                    // Presets carry no language and no category — without this
+                    // branch they sink into a "ZZ" bucket below the built-ins.
+                    if (v.voice_type === 'preset') {
+                        presets.push({ value: v.voice_id, label: '\u2605 ' + v.name });
+                        continue;
+                    }
                     if (v.category === 'cloned') {
                         cloned.push({ value: v.voice_id, label: '\u2605 ' + v.name });
                         continue;
@@ -168,13 +174,15 @@ function init(element, params, nui) {
                     langMap[lang].push({ value: v.voice_id, label: v.name });
                 }
                 var groups = [];
+                if (presets.length) groups.push({ group: 'Presets (named)', options: presets });
                 if (cloned.length) groups.push({ group: 'Cloned', options: cloned });
                 var langKeys = Object.keys(langMap).sort(function(a, b) { return a === 'EN' ? -1 : b === 'EN' ? 1 : a.localeCompare(b); });
                 for (var k = 0; k < langKeys.length; k++) {
                     groups.push({ group: langKeys[k], options: langMap[langKeys[k]] });
                 }
                 voiceSelect.setItems(groups);
-                if (selectEl.options.length <= 1 && cloned.length > 0) selectEl.value = cloned[0].value;
+                if (selectEl.options.length <= 1 && presets.length > 0) selectEl.value = presets[0].value;
+                else if (selectEl.options.length <= 1 && cloned.length > 0) selectEl.value = cloned[0].value;
                 else if (selectEl.options.length <= 1 && groups.length > 0) {
                     var en = groups.find(function(g) { return g.group === 'EN'; }) || groups[0];
                     if (en.options.length > 0) selectEl.value = en.options[0].value;

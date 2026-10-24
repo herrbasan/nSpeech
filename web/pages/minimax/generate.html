@@ -300,9 +300,18 @@ function init(element, params, nui) {
         window.nspeech.client.listVoices('minimax')
             .then(d => {
                 const voices = d.voices || [];
+                const presets = [];
                 const cloned = [];
                 const langMap = {};
                 for (const v of voices) {
+                    // A preset is a saved configuration whose id is the client-facing
+                    // name ("herrbasan-en"). It has no language and no category, so
+                    // without this branch it landed in a "ZZ" bucket under 330 system
+                    // voices — which read as "the name mapping is gone".
+                    if (v.voice_type === 'preset') {
+                        presets.push({ value: v.voice_id, label: `★ ${v.name}` });
+                        continue;
+                    }
                     if (v.category === 'cloned') {
                         cloned.push({ value: v.voice_id, label: `★ ${v.name}` });
                         continue;
@@ -312,13 +321,16 @@ function init(element, params, nui) {
                     langMap[lang].push({ value: v.voice_id, label: v.name });
                 }
                 const groups = [];
+                if (presets.length) groups.push({ group: 'Presets (named)', options: presets });
                 if (cloned.length) groups.push({ group: 'Cloned', options: cloned });
                 const langGroups = Object.entries(langMap)
                     .sort(([a], [b]) => a === 'EN' ? -1 : b === 'EN' ? 1 : a.localeCompare(b))
                     .map(([lang, options]) => ({ group: lang, options }));
                 groups.push(...langGroups);
                 voiceSelect.setItems(groups);
-                if (selectEl.options.length <= 1 && cloned.length > 0) {
+                if (selectEl.options.length <= 1 && presets.length > 0) {
+                    selectEl.value = presets[0].value;
+                } else if (selectEl.options.length <= 1 && cloned.length > 0) {
                     selectEl.value = cloned[0].value;
                 } else if (selectEl.options.length <= 1 && groups.length > 0) {
                     const en = groups.find(g => g.group === 'EN') || groups[0];

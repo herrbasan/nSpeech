@@ -141,13 +141,18 @@ export function lookup(engine, voiceId) {
 
 /**
  * Map preset objects to the GET /v1/voices response shape.
+ *
+ * `category` is part of the documented client view (native / cloned / preset) —
+ * a preset without it fell through every `category`-based grouping and landed in
+ * a language bucket keyed by "ZZ".
  * @param {string} engine
- * @returns {Array<{voice_id: string, name: string, voice_type: string, engine: string, base_voice: string, instructions?: string}>}
+ * @returns {Array<{voice_id: string, name: string, category: string, voice_type: string, engine: string, base_voice: string, instructions?: string}>}
  */
 export function toVoiceList(engine) {
   return list(engine).map(p => ({
     voice_id: p.id,
     name: p.name,
+    category: 'preset',
     voice_type: 'preset',
     engine,
     base_voice: p.voice,
