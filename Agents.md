@@ -52,6 +52,20 @@ The dashboard is the **admin UI** — voice creation, preset management, engine 
 
 ## Activity Log
 
+### 2026-10-30 — Issue #7: `eleven_v4_turbo` already registered; the report was a catalog-reading artifact
+
+**Reported:** "registry.js currently registers only older ElevenLabs slugs — add `eleven_v4_turbo`, verify routing/generation with Melon 3 (`tLz0KTPteAXd06XSE8k3`)."
+
+**Nothing was missing.** `eleven_v4_turbo` has been in [registry.js](server/cloud/registry.js) since `986e0cd` (2026-09-30) as the ElevenLabs `default: true`, with `eleven_v4` beside it, and the provider's own `GET /v1/models` still lists it (10,000 chars, 0.5 credits/char). The reported "only older slugs" reading matched neither the working tree nor `origin/main`.
+
+**Verified live (after restart, port 2233 — `.env` overrides `NSPEECH_PORT`, config.json's 8000 never applies):** `/v1/models` advertises `eleven_v4_turbo` as the engine default; `POST /v1/audio/speech` with the Melon 3 voice and a 48-char German line returned HTTP 200, 34,272 bytes, 4.284 s MP3 (64 kb/s mono 32 kHz) in 3.2 s — the log shows `ElevenLabs generate {model: eleven_v4_turbo, voice: tLz0KTPteAXd06XSE8k3, batch: false}`, so the slug reaches the provider verbatim. Cost: 24 credits.
+
+**Regression probe added — `scripts/probe-elevenlabs-v4-routing.js`, 13 checks, all pass, zero spend.** It pins the whole path offline: `resolveCloud` → adapter + provider id, bare-prefix default, exactly one default in `listCloudEngines`, `engineNameFor` → `elevenlabs`, model-aware gate at 9600 (agrees with `shouldChunk`), the outbound body (model_id, PCM format, `speed`/`style` **absent** because v4 ignores them, no `optimize_streaming_latency`, continuity forwarded, `language: auto` omitted), Melon 3 passing request-time voice validation while `'Kimi'` still 404s, `resolveSpeechParams`, and `/v1/models`. A future catalog edit can no longer drop the slug silently.
+
+**Found while verifying — the ElevenLabs dial-in is inert, same shape as the 2026-09-10 bug.** `defaults.json` holds the Melon 3 configuration under the **slug** keys `eleven_v3` / `eleven_flash_v2_5`, but defaults are looked up by canonical engine name (`elevenlabs`), so neither ever matches. A `model: eleven_v4_turbo` request that omits `voice` therefore renders with the adapter fallback (George), not Melon 3. Not re-keyed here: activating `batch: false` + the saved voice for *every* ElevenLabs request is a deliberate dial-in, not a silent migration — same reasoning that kept the MiniMax slug entries inert on 2026-10-24. Explicit `voice` in the request sidesteps it entirely.
+
+**Docs:** none needed — `docs/providers/elevenlabs.md`, `API_REFERENCE.md` and `nSpeech_Spec.md` already listed the model. Issue #7 closed with the evidence.
+
 ### 2026-10-24 — Dashboard selection split from the client default engine
 
 **Reported:** "whatever we select in the dashboard for the engine is the default engine reported to the clients… if I make tests or settings for a cloud model, it 'replaces' the loaded F5 engine as the default."
