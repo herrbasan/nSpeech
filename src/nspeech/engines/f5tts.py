@@ -491,6 +491,19 @@ class F5TtsAdapter:
         # The voice is picked AFTER the language: a bilingual engine needs one
         # default reference per language, and detection only happens here.
         voice_name = resolve_voice_name(kwargs, lang)
+        requested_voice = kwargs.get("voice_name") or (kwargs.get("extra_body") or {}).get("voice_name")
+        if requested_voice and requested_voice != "default":
+            voice_source = "request"
+        elif voice_name != "default":
+            voice_source = "voice_by_language"
+        else:
+            voice_source = "engine_default"
+        # Which reference a render used was previously only inferable from the
+        # library's own "ref_text" line, which prints only when the reference
+        # has to be re-converted — an absent line is not evidence of anything.
+        log_info("voice resolved", meta={
+            "voice": voice_name, "lang": lang, "source": voice_source,
+        })
         wav_path, ref_text = str(self._voice_wav_path(voice_name)), self._read_ref_text(voice_name)
         # cfg defaults differ per model family (user-tuned by ear):
         #  - EN v1 base: 2.5 (tightens 'scattered' timbre vs 1.5, 2026-08-18)
