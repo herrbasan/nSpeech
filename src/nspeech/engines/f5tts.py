@@ -21,6 +21,7 @@ of after the full render.
 """
 import gc
 import os
+import re
 import time
 from pathlib import Path
 from typing import Tuple, Generator, Dict, Any
@@ -29,42 +30,181 @@ import torch
 import torchaudio
 import numpy as np
 from nspeech import config
+from nspeech.logger import info as log_info
 from f5_tts.model.utils import seed_everything
 
-# German markers for zero-dep language detection.
-# _DE_ONLY: unambiguous German function words (no English homographs —
-# note "die" is kept despite the English verb; any English text carries far
-# more English function words than the odd "die" mention can outweigh).
-_DE_ONLY = frozenset(
-    "der die das und nicht ist ein eine einer eines den dem des für über unter "
-    "durch gegen sich auch noch schon dass kann muss".split()
-)
-_EN_WORDS = frozenset(
-    "the and of to in is was are were be been has have had that this these those "
-    "with for on at as but not you they there where when what which".split()
-)
-# Umlauts/ß never occur in native English prose but DO occur in English texts
-# quoting German terms/names (Übermensch, Göttin, Straße) — weighted evidence,
-# never a verdict on their own.
+# ── Language detection (en ↔ de) ───────────────────────────────────────────
+# English is F5's base model, so German is the special case: it runs only when
+# German evidence forms a strict majority. Four signals, in decreasing weight:
+#
+#   1. umlaut/ß occurrence, +2 each — absent from native English, present in
+#      English text that quotes German (Übermensch, Straße), so weighted rather
+#      than decisive.
+#   2. function-word hits, +1 each — closed, hand-written lists. Only words
+#      that are unambiguous in one language may appear; the overlap check at
+#      the bottom of this block fails the import if that invariant breaks.
+#      Homographs (in, an, am, so, also, will, was, war, hat, man, fast, bald,
+#      halt, tag, kind, …) are excluded from BOTH lists: they carry no signal
+#      and a wrong list membership biases every render.
+#   3. German-only morphology, +1 per token — -ung/-keit/-heit/-schaft/-lich/
+#      -isch/-tät/-iert… The English list carries no morphology: one-sided
+#      evidence is correct under a "tie → English" policy.
+#   4. mid-sentence capitalised nouns, +2 when they are ≥40% of the eligible
+#      tokens (min 2). German capitalises nouns; English only does in titles,
+#      where signal 2 usually already has the answer.
+#
+# The first 200 characters are scored twice. The opening sentence is what
+# establishes a document's language, and a German paragraph that quotes a
+# longer English passage must not be flipped by the quote.
+#
+# This replaced a 25/32-word scorer whose failure mode was silence: a short
+# German line ("Wir starten jetzt.") matched nothing, scored 0–0, and fell to
+# English — the German checkpoint rendered English phonetics. Measured before
+# rewriting: 6 of 18 realistic inputs misrouted, 5 of them the 0–0 shape.
+_DE_WORDS = frozenset((
+    # determiners, pronouns
+    "der die das den dem des ich du er sie es wir ihr mich dich sich uns euch "
+    "mir dir ihm ihnen mein meine meiner meines dein deine deiner sein seine seiner "
+    "unser unsere euer eure ein eine einen einem einer eines "
+    # conjunctions and particles
+    "und oder aber denn sondern doch dass wenn weil ob als wie damit obwohl "
+    "während bevor nachdem seitdem "
+    # negation
+    "nicht kein keine keinen keinem keiner nichts nie niemals "
+    # copulas and auxiliaries ('war' and 'hat' are English words too — excluded;
+    # 'waren'/'hatte'/'haben' are not)
+    "ist sind waren sein bist seid gewesen wird werden wurde wurden worden "
+    "habe haben hast habt hatte hatten gehabt "
+    # modals ('will' is an English modal — excluded)
+    "kann können konnte konnten muss müssen musste mussten soll sollen sollte sollten "
+    "wollen wollte wollten darf dürfen durfte durften mag mögen "
+    # adverbs
+    "auch noch schon nur sehr mehr meist oft immer wieder gern gerne hier dort "
+    "dann jetzt heute gestern morgen sofort gleich bereits "
+    # prepositions ('in', 'an', 'am', 'so' are English words too — excluded)
+    "für über unter durch gegen ohne um ab aus bei mit nach von zu zum zur vom "
+    "beim im ans ins auf hinter neben zwischen vor trotz wegen während seit bis "
+    # question words
+    "wer wo wann warum wieso weshalb welche welcher welches welchen "
+    # quantity
+    "jemand niemand etwas alles viele wenige einige mehrere "
+    "ja nein eins zwei drei vier fünf sechs sieben acht neun zehn hundert tausend"
+).split())
+_EN_WORDS = frozenset((
+    # determiners, pronouns
+    "the a and or but if then than that this these those there here where when "
+    "what which who whom whose why how i you he she it we they me him her us them "
+    "my your his its our their mine yours ours theirs "
+    # copulas and auxiliaries
+    "is are were be been being do does did done have has had having "
+    # modals
+    "would shall should can could may might must "
+    # negation and adverbs
+    "not no nor never always often sometimes usually again still already yet soon "
+    "now today tomorrow yesterday "
+    # prepositions
+    "of to on at by for with without from into over under between among through "
+    "during before after above below about against along across behind beyond "
+    "near since until upon within "
+    # quantifiers and connectives
+    "as such very more most much many few little some any all each every both "
+    "either neither other another same own yes maybe perhaps however therefore "
+    "because while although though unless whether "
+    # numbers and greeting words
+    "two three four five six seven eight nine ten first second next last "
+    "hello thanks please sorry ok"
+).split())
+
+_overlap = _DE_WORDS & _EN_WORDS
+if _overlap:
+    # A word in both lists scores +1 for each side and decides nothing — it is
+    # a data bug, not a runtime condition.
+    raise RuntimeError(f"language word lists overlap: {sorted(_overlap)}")
+
 _UMLAUTS = ("ä", "ö", "ü", "ß")
 _UMLAUT_WEIGHT = 2
+_HEAD_CHARS = 200
+
+# German-only suffixes with the token length below which they fire. The length
+# guards keep English look-alikes out: "sung"/"clung"/"young" (5) never reach
+# the -ung rule, "kitchen" never reaches a -chen rule (which is not used).
+_DE_SUFFIXES = (
+    ("ungen", 8), ("ung", 7), ("keiten", 9), ("keit", 8), ("heiten", 9),
+    ("heit", 8), ("schaften", 10), ("schaft", 9), ("liche", 7), ("licher", 8),
+    ("liches", 8), ("lich", 6), ("ische", 7), ("ischer", 8), ("isches", 8),
+    ("isch", 6), ("itäten", 8), ("ität", 7), ("ierung", 9), ("ierten", 9),
+    ("ierte", 8), ("ieren", 7), ("iert", 6),
+)
+
+# Letters only: digits, markup and every punctuation mark are dropped, so
+# "**der**", "„der", "(der)" and "der:" all yield the same token. An internal
+# apostrophe is kept (English contractions).
+_TOKEN_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
+_SENTENCE_RE = re.compile(r"[^.!?\n]+")
+
+
+def _is_noun_capitalised(token: str) -> bool:
+    """Capitalised but not ALL-CAPS: German capitalises nouns, every language
+    capitalises sentence starts and acronyms, so only this shape counts."""
+    return token[0].isupper() and not token.isupper()
+
+
+def _score_span(span: str) -> Tuple[int, int]:
+    """German and English evidence in one span of text."""
+    low = span.lower()
+    de = sum(low.count(c) for c in _UMLAUTS) * _UMLAUT_WEIGHT
+    en = 0
+    for token in _TOKEN_RE.findall(low):
+        if token in _DE_WORDS:
+            de += 1
+        elif token in _EN_WORDS:
+            en += 1
+        elif any(len(token) >= floor and token.endswith(suffix)
+                 for suffix, floor in _DE_SUFFIXES):
+            de += 1
+
+    capitalised = eligible = 0
+    heading = False
+    for sentence in _SENTENCE_RE.findall(span):
+        raw = _TOKEN_RE.findall(sentence)
+        # [1:] — the first token of a sentence is capitalised in both languages.
+        for token in raw[1:]:
+            if len(token) < 3:
+                continue
+            eligible += 1
+            if _is_noun_capitalised(token):
+                capitalised += 1
+        long_tokens = [t for t in raw if len(t) >= 3]
+        # A heading in German noun style capitalises every content word
+        # ("Kapitel, Abschnitt, Anhang") — short strings never reach the ratio
+        # rule below, because they have too few non-initial tokens.
+        if len(long_tokens) >= 2 and all(_is_noun_capitalised(t) for t in long_tokens):
+            heading = True
+    if heading:
+        de += 2
+    elif eligible >= 2 and capitalised / eligible >= 0.4:
+        de += 2
+
+    return de, en
+
+
+def score_language(text: str) -> Dict[str, float]:
+    """Language evidence for `text` — the numbers behind the verdict, so a
+    misroute can be diagnosed from the log instead of guessed at."""
+    de, en = _score_span(text)
+    if len(text) > _HEAD_CHARS:
+        head_de, head_en = _score_span(text[:_HEAD_CHARS])
+        de += head_de
+        en += head_en
+    return {"de": de, "en": en}
 
 
 def detect_language(text: str) -> str:
     """Detect 'de' vs 'en' for narration text. Default is ENGLISH: the German
-    checkpoint only runs when German evidence forms a weighted majority.
-    Scoring: umlaut/ß occurrence +2 (weighted, not decisive — one loanword in
-    an English text must not flip the render), unambiguous German function
-    word +1, English function word +1, ties → en (base model)."""
-    low = text.lower()
-    de = sum(low.count(c) for c in _UMLAUTS) * _UMLAUT_WEIGHT
-    en = 0
-    for w in low.replace(",", " ").replace(".", " ").replace("!", " ").replace("?", " ").split():
-        if w in _DE_ONLY:
-            de += 1
-        elif w in _EN_WORDS:
-            en += 1
-    return "de" if de > en else "en"
+    checkpoint only runs when German evidence forms a strict majority — a tie,
+    an empty scan, or unparseable-in-both text (numbers, names) is English."""
+    scores = score_language(text)
+    return "de" if scores["de"] > scores["en"] else "en"
 
 
 def resolve_language(kwargs: dict, text: str) -> str:
@@ -85,7 +225,19 @@ def resolve_language(kwargs: dict, text: str) -> str:
     if lang is None:
         lang = (kwargs.get("extra_body") or {}).get("language")
     if lang is None or (isinstance(lang, str) and lang.strip().lower() in ("", "auto")):
-        return detect_language(text)
+        scores = score_language(text)
+        detected = "de" if scores["de"] > scores["en"] else "en"
+        # The decision is logged with its evidence: a misroute used to be
+        # invisible (the render simply sounded wrong, with nothing in the log
+        # naming the checkpoint or the score behind it).
+        log_info("language detected", meta={
+            "lang": detected,
+            "de": scores["de"],
+            "en": scores["en"],
+            "chars": len(text),
+            "sample": text[:80].replace("\n", " "),
+        })
+        return detected
     if not isinstance(lang, str):
         raise ValueError(f"language must be 'de', 'en' or 'auto', got {type(lang).__name__}")
     norm = lang.strip().lower()

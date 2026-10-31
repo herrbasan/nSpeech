@@ -24,13 +24,24 @@ nSpeech runs **two F5 checkpoints side by side, one per language**, and routes e
 ### How routing works
 
 1. **`extra_body.language: "de" | "en"`** — explicit, always wins (`"auto"` or unset routes to detection). Any other code raises — an unknown value used to silently load a second base checkpoint and render English phonetics.
-2. Otherwise **`detect_language(text)`** — a zero-dependency weighted heuristic:
+2. Otherwise **`detect_language(text)`** — a zero-dependency weighted heuristic over the **whole** text (no window, evaluated once per request, before F5's internal chunking, so one checkpoint renders all of it). Four signals:
    - each `ä`/`ö`/`ü`/`ß` occurrence → **+2** (weighted, never decisive: one loanword such as *Übermensch* in English prose must not flip the render)
-   - each unambiguous German function word (`der`, `die`, `das`, `und`, `nicht`, `ist`, …) → **+1**
-   - each English function word (`the`, `and`, `of`, `is`, …) → **+1**
-   - tie → **English** (the base model)
+   - each function word in a closed list → **+1** (192 German / 165 English entries). Only words unambiguous in one language are listed; homographs (*in*, *an*, *am*, *so*, *also*, *will*, *was*, *war*, *hat*, *man*, *fast*, *bald*, *halt*, *tag*, *kind*) are in neither list, because a wrong membership biases every render. The lists' disjointness is enforced at import — an overlap raises rather than silently scoring both sides.
+   - German-only morphology → **+1** per token (`-ung`, `-keit`, `-heit`, `-schaft`, `-lich`, `-isch`, `-tät`, `-iert`…), with length floors that keep English look-alikes out (*sung*, *young*). No English morphology: one-sided evidence is correct under a tie-goes-English policy.
+   - mid-sentence capitalised nouns → **+2** when they are ≥40% of eligible tokens (min 2), or when a line capitalises every content word (German heading style: *Kapitel, Abschnitt, Anhang*).
+   - The first 200 characters are scored twice — the opening sentence establishes the document's language, so a German passage quoting a longer English one is not flipped by the quote.
+   - tie, empty text, or no evidence at all → **English** (the base model)
 
-   This replaced an earlier version that short-circuited on a single umlaut and sent English text quoting German philosophy through the German checkpoint.
+   Every detection logs its verdict with the evidence (`language detected {lang, de, en, chars, sample}`), so a misroute is diagnosable from the log instead of audible only.
+
+   This replaced a 25/32-word scorer (2026-10-31) whose failure mode was silence: a short German line with no umlaut and no listed function word (*Wir starten jetzt.*) matched nothing, scored 0–0, and went to the English checkpoint. Measured before the rewrite: 6 of 18 realistic inputs misrouted, 5 of them that shape.
+
+   An LLM was evaluated for the ambiguous cases and is **not used**. Three shapes were measured against `badkid-classifier` (Qwen3 0.6B Q8, CPU llama-server):
+   - **Forced one-word label** — near-constant prior: P("German") 0.72–0.84 for *every* input, English included, and the readout does not improve with more text (588 chars of German prose scored P("German") 0.35).
+   - **A question asked in German** ("In welcher Sprache…") — answers "Deutsch" for *every* input, including plain English: the answer language follows the question, not the text.
+   - **A sentence answer to an English question** ("This text is written in which language?", 32-token cap) — the model does know the language: **18/20** on a mixed sample, ~330 ms median per call. That is *worse* than the lexicon on the same 20 cases (20/20), 300× slower than the scoring step, and it would make a local GPU engine depend on the gateway.
+
+   Conclusion: the defect is in the label decode, not the knowledge — which is why the same model is good at spelling correction (free generation) and bad at this. No model runs in the detection path; if a tiebreak is ever added, it must use the sentence shape with an English question, never a one-word answer.
 
 ### Both checkpoints stay resident
 

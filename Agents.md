@@ -52,6 +52,28 @@ The dashboard is the **admin UI** — voice creation, preset management, engine 
 
 ## Activity Log
 
+### 2026-10-31 — F5 language detection rebuilt; the "small classifier" measured and rejected
+
+**Reported:** "The language detection seems to fail." It did, reliably, on short German. The scorer read the whole text (no window — detection runs once per request, before F5's own chunking, so one checkpoint renders everything), but scored with two hand-written lists of **25 German / 32 English** function words plus +2 per umlaut, and only split tokens on `, . ! ?`.
+
+**Measured before touching it** (`scripts/probe-language-detect.py` now holds the cases): **6 of 18 realistic inputs misrouted**, five of them with the same signature — *zero evidence*. `Wir starten jetzt.`, `## Kapitel 1: Anfang`, `Morgen wird es besser.`, `Kapitel, Abschnitt, Anhang`, `12 kg, 40 Grad, 3 Minuten` all scored 0–0 and went to the English checkpoint. The sixth was a German paragraph quoting a longer English sentence (7–7 tie). The lists also missed `wir`, `mit`, `von`, `zu`, `im`, `am`, `wird`, `sind`, `hat`, `sie`, `es` — some of the most frequent German words. Nothing logged the verdict, so the only symptom was audio that sounded wrong.
+
+**What replaced it** (`src/nspeech/engines/f5tts.py`): 192/165-word lists with homographs (*in*, *an*, *am*, *so*, *also*, *will*, *was*, *war*, *hat*, *man*, *fast*, *bald*, *halt*, *tag*, *kind*) deliberately in **neither** list, and their disjointness asserted at import — an overlap raises instead of silently scoring both sides. Tokenising is Unicode-letter based, so `**der**`, `„der`, `(der)`, `der:` all yield `der`. Added German-only morphology (`-ung`, `-keit`, `-heit`, `-schaft`, `-lich`, `-isch`, `-tät`, `-iert`…) with length floors that keep *sung*/*young* out, and mid-sentence capitalised nouns (+2 at ≥40% of eligible tokens, or when a line capitalises every content word — the German heading shape). The first 200 characters are scored twice: the opening establishes the document's language. Tie/empty/no-evidence still → English. **36/36 probe cases pass**, including every recorded misroute; `probe-language.py` (explicit-language contract) still passes.
+
+**The classifier was measured, not assumed — and the diagnosis changed twice.** `badkid-classifier` is Qwen3 0.6B Q8 on a CPU llama-server (:4080, ~26 ms/token, thinking disabled). First pass (forced output) said "no signal"; the dump proved that was a readout artifact:
+
+- *Forced one-word label* — first-token probability sat at **0.72–0.84 "German" for every input**, English included, and got *worse* with more text (588 chars of unambiguous German prose → P("German") 0.35, content `"en"`). Not truncation: 189 prompt tokens reached the model.
+- *Question asked in German* — answers "Deutsch"/"Deutsche" for **all 20** cases, including plain English. The answer language follows the question, not the content.
+- *Sentence answer to an English question* ("This text is written in which language?", 32-token cap, temp 0) — **18/20** on the same mixed sample, ~330 ms median, deterministic (3/3 samples agreed everywhere it answered). Failures: a run-on that never names a language, and an English essay quoting a German line (called German).
+
+So the model *can* do the task under free generation — which is exactly why spelling correction works, and why a one-token classify readout was the wrong instrument to judge it. It is still **worse than the lexicon on the same 20 cases (20/20)**, ~300× slower than the scoring step, and would make a local GPU engine depend on the gateway. The 27B local model (`badkid-llama-chat`) also answered *en* for *Wir starten jetzt.*, *Der Abgrund blickt zurück.* and *Kapitel, Abschnitt, Anhang*. **No model runs in this path**; if one is ever added, it must use the sentence shape with an English question — never a one-word answer, never a German question.
+
+**Observability:** every detection logs `language detected {lang, de, en, chars, sample}` — a future misroute is a log line, not an ear test.
+
+**Probe:** `scripts/probe-language-detect.py` (36 cases, run under `venv/f5tts/env`). **Docs:** `docs/providers/f5tts.md` §"How routing works" rewritten with the four signals and the classifier measurement.
+
+**Restart required:** the F5 worker runs the old code until the server restarts.
+
 ### 2026-10-30 — Issue #7: `eleven_v4_turbo` already registered; the report was a catalog-reading artifact
 
 **Reported:** "registry.js currently registers only older ElevenLabs slugs — add `eleven_v4_turbo`, verify routing/generation with Melon 3 (`tLz0KTPteAXd06XSE8k3`)."
