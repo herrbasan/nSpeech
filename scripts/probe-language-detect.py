@@ -59,6 +59,12 @@ CASES = [
     ("en", "Two plus two equals four."),
     ("en", "Press the button to continue."),
     ("en", "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG"),
+    # ── typos and dialect: the spell checker's hard case ──────────────────
+    ("de", "Ich weiss nicht, was isch sagen soll."),
+    ("de", "Das ist nciht richtig."),
+    ("de", "Wir müssen eien Entscheidung treffen."),
+    ("en", "Ths is a tset of teh gate."),
+    ("en", "The questoin is wether machines can thnik."),
     # ── code-switched: the opening establishes the language ───────────────
     ("de", "Der Autor zitiert eine Passage aus einem englischen Essay: The "
            "question is not whether machines can think. Danach schweigt der "
@@ -99,4 +105,16 @@ else:
     print(f"ok   word lists disjoint ({len(f5tts._DE_WORDS)} de / {len(f5tts._EN_WORDS)} en)")
 
 print(f"\n{'ALL PASS' if failures == 0 else f'{failures} FAILED'}  {len(CASES)} cases")
+
+# Cost check: detection runs once per request, on the whole text. A 14K-char
+# article must not add measurable time to a render that takes seconds.
+import time  # noqa: E402
+
+ARTICLE = " ".join([max((t for w, t in CASES if w == "de"), key=len)] * 40)[:14000]
+start = time.perf_counter()
+for _ in range(10):
+    f5tts.detect_language(ARTICLE)
+elapsed = (time.perf_counter() - start) / 10 * 1000
+print(f"     {len(ARTICLE)} chars scored in {elapsed:.1f} ms (mean of 10)")
+
 sys.exit(1 if failures else 0)

@@ -117,9 +117,56 @@ _EN_WORDS = frozenset((
 
 _overlap = _DE_WORDS & _EN_WORDS
 if _overlap:
-    # A word in both lists scores +1 for each side and decides nothing — it is
+    # A word in both lists scores for both sides and decides nothing — it is
     # a data bug, not a runtime condition.
     raise RuntimeError(f"language word lists overlap: {sorted(_overlap)}")
+
+
+def _by_length(words):
+    """Length-bucketed index: a fuzzy match only looks at words whose length is
+    within one, so a 2000-token text does not compare against the whole list."""
+    index = {}
+    for word in words:
+        index.setdefault(len(word), []).append(word)
+    return {length: tuple(bucket) for length, bucket in index.items()}
+
+
+_DE_BY_LEN = _by_length(_DE_WORDS)
+_EN_BY_LEN = _by_length(_EN_WORDS)
+
+
+def _within_one(a: str, b: str) -> bool:
+    """True when a and b differ by at most one edit (substitution, insertion or
+    deletion). Taken from the spell checker's `spell@auto` gate
+    (onnx-wrapper/manager.js), hardened there after a dialect test — typos
+    target exactly the words a language gate reads, so exact matching alone
+    under-votes on text that came out of a keyboard."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(1 for x, y in zip(a, b) if x != y) <= 1
+    shorter, longer = (a, b) if len(a) < len(b) else (b, a)
+    i = j = 0
+    skipped = False
+    while i < len(shorter) and j < len(longer):
+        if shorter[i] == longer[j]:
+            i += 1
+            j += 1
+        elif skipped:
+            return False
+        else:
+            skipped = True
+            j += 1
+    return True
+
+
+def _fuzzy_hit(token: str, index) -> bool:
+    for length in (len(token) - 1, len(token), len(token) + 1):
+        for word in index.get(length, ()):
+            if _within_one(token, word):
+                return True
+    return False
+
 
 _UMLAUTS = ("ä", "ö", "ü", "ß")
 _UMLAUT_WEIGHT = 2
@@ -155,13 +202,25 @@ def _score_span(span: str) -> Tuple[int, int]:
     de = sum(low.count(c) for c in _UMLAUTS) * _UMLAUT_WEIGHT
     en = 0
     for token in _TOKEN_RE.findall(low):
+        # Exact stopword hit = 2 points, not 1: a handful of function words
+        # must outweigh the noise from names and loanwords. The weighting and
+        # the fuzzy rule are taken from the spell checker's `spell@auto` gate.
         if token in _DE_WORDS:
-            de += 1
+            de += 2
         elif token in _EN_WORDS:
-            en += 1
+            en += 2
         elif any(len(token) >= floor and token.endswith(suffix)
                  for suffix, floor in _DE_SUFFIXES):
             de += 1
+        elif 4 <= len(token) <= 12:
+            # A misspelled function word still votes — for the spell checker
+            # this is the difference between routing correctly and not.
+            # 3-letter tokens are excluded: "her" (en) sits one edit from
+            # "der" (de), and short function words collide across languages.
+            if _fuzzy_hit(token, _DE_BY_LEN):
+                de += 1
+            if _fuzzy_hit(token, _EN_BY_LEN):
+                en += 1
 
     capitalised = eligible = 0
     heading = False
