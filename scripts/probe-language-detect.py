@@ -106,6 +106,28 @@ else:
 
 print(f"\n{'ALL PASS' if failures == 0 else f'{failures} FAILED'}  {len(CASES)} cases")
 
+# ── Per-language default voice (defaults.json `voice_by_language`) ─────────
+# The language is only known after routing, so the voice is chosen here, not in
+# Node. An explicit request voice must always win.
+print()
+VOICE_CASES = [
+    ("explicit voice wins over the map", {"voice_name": "Herrbasan_EN", "voice_by_language": {"en": "Melon 3", "de": "Simon_DE"}}, "de", "Herrbasan_EN"),
+    ("map picks the detected language (de)", {"voice_by_language": {"en": "Melon 3", "de": "Simon_DE"}}, "de", "Simon_DE"),
+    ("map picks the detected language (en)", {"voice_by_language": {"en": "Melon 3", "de": "Simon_DE"}}, "en", "Melon 3"),
+    ("sentinel 'default' still consults the map", {"voice_name": "default", "voice_by_language": {"en": "Melon 3"}}, "en", "Melon 3"),
+    ("no map, no voice → engine sentinel", {}, "en", "default"),
+    ("map without this language → engine sentinel", {"voice_by_language": {"de": "Simon_DE"}}, "en", "default"),
+    ("in-process caller passes extra_body", {"extra_body": {"voice_name": "Kimi", "voice_by_language": {"en": "Melon 3"}}}, "en", "Kimi"),
+    ("in-process caller map via extra_body", {"extra_body": {"voice_by_language": {"en": "Melon 3"}}}, "en", "Melon 3"),
+    ("malformed map is ignored, not guessed", {"voice_by_language": "Melon 3"}, "en", "default"),
+]
+for name, kwargs, lang, want in VOICE_CASES:
+    got = f5tts.resolve_voice_name(kwargs, lang)
+    ok = got == want
+    if not ok:
+        failures += 1
+    print(f"{'ok  ' if ok else 'FAIL'} {name}: {got!r}")
+
 # Cost check: detection runs once per request, on the whole text. A 14K-char
 # article must not add measurable time to a render that takes seconds.
 import time  # noqa: E402
@@ -115,6 +137,6 @@ start = time.perf_counter()
 for _ in range(10):
     f5tts.detect_language(ARTICLE)
 elapsed = (time.perf_counter() - start) / 10 * 1000
-print(f"     {len(ARTICLE)} chars scored in {elapsed:.1f} ms (mean of 10)")
+print(f"\n     {len(ARTICLE)} chars scored in {elapsed:.1f} ms (mean of 10)")
 
 sys.exit(1 if failures else 0)

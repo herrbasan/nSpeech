@@ -60,6 +60,22 @@ export function set(engine, def) {
     if (typeof def.extra_body !== 'object') throw new Error('defaults.set: extra_body must be an object');
     clean.extra_body = { ...def.extra_body };
   }
+  // Per-language default voices — a bilingual engine needs one reference per
+  // language, and the language is only known inside the worker (after
+  // detection), so the map is forwarded and the engine picks.
+  if (def.voice_by_language !== undefined && def.voice_by_language !== null) {
+    if (typeof def.voice_by_language !== 'object' || Array.isArray(def.voice_by_language)) {
+      throw new Error('defaults.set: voice_by_language must be an object of { language: voice }');
+    }
+    const map = {};
+    for (const [lang, voice] of Object.entries(def.voice_by_language)) {
+      if (typeof voice !== 'string' || !voice.trim()) {
+        throw new Error(`defaults.set: voice_by_language.${lang} must be a non-empty string`);
+      }
+      map[lang] = voice;
+    }
+    clean.voice_by_language = map;
+  }
   const store = _load();
   store[engine] = clean;
   _save();

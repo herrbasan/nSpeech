@@ -46,7 +46,16 @@ export async function resolveSpeechParams(body) {
   let speedInput = body.speed;
   let instructions = body.instructions;
   if (def) {
-    if ((voice == null || voice === 'default') && def.voice != null && def.voice !== 'default') {
+    if ((voice == null || voice === 'default') && def.voice_by_language) {
+      // Bilingual engines: the reference voice depends on the language the
+      // engine routes to, and detection happens inside the worker. Forward the
+      // map and leave the voice as the sentinel — validating every entry here,
+      // because an invalid id in the map would otherwise surface mid-render.
+      extraBody.voice_by_language = { ...def.voice_by_language };
+      for (const mapped of Object.values(def.voice_by_language)) {
+        await assertVoiceValid({ engineName, voiceName: mapped });
+      }
+    } else if ((voice == null || voice === 'default') && def.voice != null && def.voice !== 'default') {
       voice = def.voice;
     }
     if (speedInput == null && def.speed != null) speedInput = def.speed;

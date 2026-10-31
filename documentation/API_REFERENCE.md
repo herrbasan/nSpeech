@@ -61,6 +61,21 @@ curl -X PUT http://127.0.0.1:2233/v1/defaults/f5tts \
   -d '{"voice":"Melon_DE","speed":1.0,"extra_body":{"cfg_strength":1.5,"nfe_step":32}}'
 ```
 
+#### Per-language default voice — `voice_by_language`
+
+A bilingual engine needs a different reference voice per language, and the language is decided **inside the worker** (detection, or an explicit `extra_body.language`), so the map is forwarded and the engine picks after routing:
+
+```bash
+curl -X PUT http://127.0.0.1:2233/v1/defaults/f5tts \
+  -H "Content-Type: application/json" \
+  -d '{"voice_by_language":{"de":"Simon_DE","en":"Melon 3"},"speed":0.9}'
+```
+
+- Shape: `{ "<language>": "<voice>" }`. Consumed by `f5tts`; other engines ignore it.
+- Applies only when the request leaves `voice` unset (or `"default"`); an explicit request voice always wins.
+- Every mapped voice is validated against the engine's voice list while the request is prepared, so a mistyped id fails at the request, not mid-render.
+- When both `voice` and `voice_by_language` are stored, the map wins for requests that omit a voice.
+
 ### Voice cache
 
 `GET /v1/voices` is served from a server-side snapshot, never from the engine directly. The snapshot is built at service start and persisted to `.cache/voice-cache.json`, so a voice listing can't be delayed by a worker spawn or a cloud round-trip.

@@ -266,6 +266,33 @@ def detect_language(text: str) -> str:
     return "de" if scores["de"] > scores["en"] else "en"
 
 
+def resolve_voice_name(kwargs: dict, lang: str) -> str:
+    """Pick the reference voice for a request.
+
+    An explicit voice always wins. Otherwise the server's per-language default
+    (`voice_by_language`, filled from defaults.json) applies to the DETECTED
+    language — which is why this cannot happen in Node: the language is only
+    known here, after routing. With neither, the 'default' sentinel stands and
+    the adapter's own default reference is used.
+
+    Same dual read as resolve_language: the worker flattens extra_body into the
+    generate kwargs, in-process callers pass the extra_body dict.
+    """
+    voice = kwargs.get("voice_name")
+    if voice is None:
+        voice = (kwargs.get("extra_body") or {}).get("voice_name")
+    if voice and voice != "default":
+        return voice
+    by_lang = kwargs.get("voice_by_language")
+    if by_lang is None:
+        by_lang = (kwargs.get("extra_body") or {}).get("voice_by_language")
+    if isinstance(by_lang, dict):
+        picked = by_lang.get(lang)
+        if isinstance(picked, str) and picked.strip():
+            return picked
+    return "default"
+
+
 def resolve_language(kwargs: dict, text: str) -> str:
     """Route a request to a checkpoint: explicit language wins, else detect.
 
@@ -451,7 +478,6 @@ class F5TtsAdapter:
             preprocess_ref_audio_text,
         )
 
-        voice_name = kwargs.get("voice_name", "default")
         nfe_step = kwargs.get("nfe_step", kwargs.get("inference_steps", 64))
         speed = kwargs.get("speed", 0.9)
         seed = kwargs.get("seed")
@@ -459,10 +485,13 @@ class F5TtsAdapter:
         cross_fade_duration = kwargs.get("cross_fade_duration", 0.15)
         target_rms = kwargs.get("target_rms", 0.1)
 
-        wav_path, ref_text = str(self._voice_wav_path(voice_name)), self._read_ref_text(voice_name)
         # Language routing: explicit language wins ('de'/'en'); 'auto'/unset
         # detects from the text. Unknown codes raise (see resolve_language).
         lang = resolve_language(kwargs, text)
+        # The voice is picked AFTER the language: a bilingual engine needs one
+        # default reference per language, and detection only happens here.
+        voice_name = resolve_voice_name(kwargs, lang)
+        wav_path, ref_text = str(self._voice_wav_path(voice_name)), self._read_ref_text(voice_name)
         # cfg defaults differ per model family (user-tuned by ear):
         #  - EN v1 base: 2.5 (tightens 'scattered' timbre vs 1.5, 2026-08-18)
         #  - DE fine-tune (older F5TTS_Base arch): 1.5 — 2.5 over-guides and
