@@ -35,6 +35,8 @@ nSpeech runs **two F5 checkpoints side by side, one per language**, and routes e
 
    Every detection logs its verdict with the evidence (`language detected {lang, de, en, chars, sample}`), so a misroute is diagnosable from the log instead of audible only.
 
+   **A pinned `language` in the server defaults disables detection entirely.** `defaults.json` is merged into a request before detection runs (`resolveSpeechParams`, fill-only-unset), so an entry containing `extra_body: { language: "en" }` pins every request from a client that does not set the field — this was live on 2026-10-31 and made German renders use the English checkpoint while detection never executed. The same applies to `cfg_strength`, which the adapter sets per language (2.5 EN / 1.5 DE). Server defaults for a bilingual engine must stay language-neutral; the f5tts entry now carries only `voice`, `speed`, `nfe_step` and `sway_sampling_coef`.
+
    This replaced a 25/32-word scorer (2026-10-31) whose failure mode was silence: a short German line with no umlaut and no listed function word (*Wir starten jetzt.*) matched nothing, scored 0–0, and went to the English checkpoint. Measured before the rewrite: 6 of 18 realistic inputs misrouted, 5 of them that shape.
 
    An LLM was evaluated for the ambiguous cases and is **not used**. Three shapes were measured against `badkid-classifier` (Qwen3 0.6B Q8, CPU llama-server):
