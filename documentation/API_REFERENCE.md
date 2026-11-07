@@ -100,6 +100,14 @@ Note: `f5tts-german` (explicit German pin) is **dashboard-only** (`api_hidden`) 
 
 Cloud TTS via `api.fish.audio`. Default model `s2.1-pro-free`. Voice = Fish voice model id (`reference_id`); omit `voice` for Fish's built-in default (do NOT send `"default"` — the API rejects unknown reference ids). `extra_body`: `temperature` (0-1), `top_p`, `repetition_penalty`, `latency` (`normal|balanced|low`), `chunk_length` (100-300), `normalize`, `volume` (dB). Inline `[bracket]` style tags are interpreted by the S2 family.
 
+### Mistral Voxtral TTS (models: `mistral`, `mistral_voxtral_mini_tts_3`, `voxtral`)
+
+Cloud TTS. Two transports, picked by which key exists: **`api.mistral.ai`** (`MISTRAL_API_KEY`) is preferred — it is the only one that can clone a voice; **OpenRouter** (`OPENROUTER_API_KEY`) keeps the engine usable without a Mistral key. Both return 24 kHz mono PCM to the rest of nSpeech; `adapter.health()` reports the active `transport` and `voice_cloning`.
+
+`voice` is **mandatory** at the provider (no default voice exists); nSpeech substitutes `voice_3150` when the request leaves it unset. The **voice decides the spoken language** — there is no `language` field. `extra_body` supports `emotion` (34 values) and `pace` (`very-slow|slow|moderate|fast|very-fast`), both written into the text as inline tags, plus `expressiveness` (1.0–5.0) and `phoneme_hints` on the direct transport only. An unknown `emotion`/`pace`/`expressiveness` answers `400` rather than being dropped silently. `speed` and `instructions` are **not supported** by this model: they are ignored with a warning and never sent.
+
+**Voice cloning works** on the direct transport: `POST /v1/voices/clone` stores the reference clip in nSpeech and every request sends it as `ref_audio` (no paid Mistral plan, no 30-day expiry). The provider accepts at most **30 s** of reference — longer uploads are decoded and cut at a silence to 29.5 s, and an older stored clip is healed on first use. `POST /v1/voices/preview` renders an upload without storing it. On the OpenRouter transport cloning answers `400 voice_cloning_unavailable`. See [docs/providers/mistral.md](../docs/providers/mistral.md).
+
 ---
 
 ## 1. TTS — `POST /v1/audio/speech`
@@ -218,7 +226,7 @@ When `input` exceeds the engine's per-request char limit, nSpeech transparently 
 | `chunk_overlap` | int | `1` | Number of trailing paragraphs prepended as overlap in batch mode. |
 | `cache` | boolean | `true` | Stitch only. Persist the completed render and serve an identical repeat from disk instead of re-spending quota. `false` bypasses both lookup and store for that request. |
 
-Engine char limits (model-aware): eleven_v4_turbo 9600, eleven_v3 4800, eleven_v4 9600, eleven_multilingual_v2 9600, eleven_flash_v2_5 38400, MiniMax ~9800, Gemini ~4800, xAI ~14800, local engines unlimited. The chunk gate uses the same model-aware limit the planner splits against, so a text over the selected model's limit is always chunked rather than sent as one over-limit request. ElevenLabs v4 models have no speed/style control (values are ignored with a warning); the ElevenLabs default is `eleven_v4_turbo`.
+Engine char limits (model-aware): eleven_v4_turbo 9600, eleven_v3 4800, eleven_v4 9600, eleven_multilingual_v2 9600, eleven_flash_v2_5 38400, MiniMax ~9800, Gemini ~4800, xAI ~14800, Voxtral 15000, local engines unlimited. The chunk gate uses the same model-aware limit the planner splits against, so a text over the selected model's limit is always chunked rather than sent as one over-limit request. ElevenLabs v4 models have no speed/style control (values are ignored with a warning); the ElevenLabs default is `eleven_v4_turbo`. Voxtral has no speed control either — pace tags replace it.
 
 **Stream vs stitch:** `stream` (default) uses simple chunks with silence padding — first byte early, no overlap. `stitch` renders everything before first byte but produces seamless joints: the overlap paragraph is generated as part of each next chunk (warming the engine's prosody), located in the audio via **forced alignment constrained to the known text** (word count is mathematically guaranteed), trimmed at the exact word boundary snapped to the nearest zero crossing (click-free cut), and faded in. Alignment runs on nSpeech's own CPU worker — no external service, unaffected by engine switching anywhere.
 
@@ -370,10 +378,12 @@ The `model` field selects a provider. Each provider has different strengths, pri
 | Engine (`model`) | Type | Best for | TTFA | Voice cloning | Max text |
 |---|---|---|---|---|---|
 | `"nspeech"` | Local GPU | Privacy, offline, unlimited use | <1s | ✅ (engine-dependent) | Unlimited |
+| `"supertonic"` | Local CPU | 31 languages, no GPU, 44.1 kHz, 10 fixed voices | ~1.5s (0.8s at 4 steps) | — | Unlimited |
 | `"minimax"` | Cloud | Best quality, sound effects, 332+ voices | ~1s | ✅ ($1.50/voice) | 10K chars |
 | `"elevenlabs"` | Cloud | Voice consistency, 32 languages | ~1s | ✅ (instant) | 5K chars |
 | `"gemini"` | Cloud | 80+ languages, auto-detect | ~1s | — | 5K chars |
 | `"xai"` | Cloud | Grok integration | ~1s | ✅ | 5K chars |
+| `"mistral"` | Cloud | Cheapest per char ($13/M), 35+ languages, emotion/pace tags | <1s | ✅ direct (`ref_audio`) | 15K chars |
 
 The local engine behind `"nspeech"` is the **client default**, set independently of what the dashboard is browsing — in the dashboard's Home page engine grid (**Set default**) or via `POST /v1/admin/default-engine`. The dashboard's engine switcher changes the engine the dashboard works with — and, for a local GPU engine, which one is resident — but **not** the client default: browsing or testing a cloud engine leaves `"nspeech"` pointing where it was. Selecting a cloud engine unloads nothing. Local engines are also addressable by name: `"kokoro"` is always available (CPU, `gpu:false`, survives engine switches). Naming a GPU engine other than the client default also works, but forces an engine switch (unload + reload). `GET /v1/models` advertises only the models usable **without** a switch — cloud slugs, resident CPU engines, the client default, and `"nspeech"` itself.
 
@@ -390,15 +400,20 @@ The local engine behind `"nspeech"` is the **client default**, set independently
 | `stability` | — | — | ✅ native | — | — |
 | `batch` | engine-dependent | ✅ | ✅ | ✅ | ✅ |
 | `nfe_step` | ✅ f5tts (ODE steps; 16 fast, 64 audiobook) | — | — | — | — |
+| `total_step` | ✅ supertonic (flow-matching steps; 4 fast, 8 default, 32 slow) | — | — | — | — |
 | `cfg_strength` | ✅ f5tts (guidance; DE 1.5 / EN 2.5) | — | — | — | — |
 | `sway_sampling_coef` | ✅ f5tts (variation) | — | — | — | — |
 | `seed` | ✅ f5tts | — (no seed support) | ✅ | — | — |
 | `blend` | kokoro only | ✅ `timbre_weights` (legacy field, accepted by 2.8; effect unmeasured — no UI) | — | — | — |
-| `language` | `f5tts`: `de`/`en` checkpoint routing (`auto`/unset = heuristic detect) · `chatterbox-mtl`: `language_id` (23 codes; turbo/eng ignore it) | ✅ `language_boost` (ISO mapped to MiniMax's official names, `auto` forwarded; unsupported → 400) | ✅ `language_code` (ISO 639-1; `auto` = omit) | — (auto-detect, no API field) | ✅ BCP-47 (`de`, `pt-BR`) or `auto` |
+| `language` | `f5tts`: `de`/`en` checkpoint routing (`auto`/unset = heuristic detect) · `chatterbox-mtl`: `language_id` (23 codes; turbo/eng ignore it) · `supertonic`: any of 31 codes or `na` (unset = `na`) | ✅ `language_boost` (ISO mapped to MiniMax's official names, `auto` forwarded; unsupported → 400) | ✅ `language_code` (ISO 639-1; `auto` = omit) | — (auto-detect, no API field) | ✅ BCP-47 (`de`, `pt-BR`) or `auto` |
 | `sample_rate` | — | ✅ | ✅ | — | — |
 | `sound_effects` | — | ✅ (inside `voice_modify`) | — | — | — |
 
+**Voxtral (`mistral`) supports two fields from this table:** `emotion` (34 values, written as `[emotion=…]`) and `pace` (`very-slow|slow|moderate|fast|very-fast`, written as `[pace=…]`). Everything else is a documented no-op for this model — `language` (the voice carries it), `speed`, `instructions`, `seed`, `stability`, `expressiveness` — and nSpeech answers `400` for an unknown `emotion`/`pace` value rather than letting the provider drop it silently.
+
 **MiniMax `voice_modify` and the PCM contract** (probed 2026-10-24): MiniMax refuses `voice_modify` for `format: pcm` outright ("voice modify does not support pcm format") and in **stream** mode only accepts mp3. A request carrying `voice_modify` is therefore rendered as a **buffered WAV** request and the RIFF header is stripped before the bytes enter nSpeech's PCM pipeline — same s16le 24 kHz mono contract, but no progressive first-byte. Unset `voice_modify` keeps the normal streaming PCM path.
+
+**Supertonic (`supertonic`) supports two fields from this table:** `total_step` (4/8/16/32; measured ~9–11x / ~5–6x / ~2.5–3x / ~1.25–1.6x real-time) and `language` (31 codes or `na`). `speed` is a **duration divisor**, not a playback rate. `seed` is accepted and **ignored**: the release exposes no seed input, so identical requests are not byte-identical. There is no cloning — an unknown voice id is `404 voice_not_found`.
 
 ### Local engine details
 
@@ -410,6 +425,7 @@ When `model: "nspeech"`, the actual engine behind the request is the one selecte
 | F5-TTS | cloned only (`<name>.wav` + `<name>.f5tts.txt` sidecar) | Primary GPU engine — bilingual EN/DE with per-request language routing | `speed`, `nfe_step`, `cfg_strength`, `sway_sampling_coef`, `seed`, `language` |
 | Chatterbox Turbo | cloned only | English alternative to F5-TTS | `expressiveness` (mapped to `exaggeration`) |
 | VibeVoice | cloned only | Multi-speaker dialogue (batch only, no streaming) | `voices: {1: "Alice", 2: "Bob"}`; script format `Speaker N: text` |
+| Supertonic | 10 built-in (`F1`–`F5`, `M1`–`M5`), no cloning | CPU, 31 languages, 44.1 kHz native, ~5–6x real-time | `total_step` (4/8/16/32), `language` (31 codes or `na`) |
 
 ---
 
@@ -451,9 +467,11 @@ Multipart: `name`, `audio` (wav/mp3/...), `prompt_text` (optional), `model` (opt
 {"voice_id": "my_voice", "name": "my_voice", "category": "cloned", "engine": "minimax"}
 ```
 
+Engines that cannot clone refuse with **`501 cloning_not_supported`** before writing anything: `supertonic` publishes no speaker encoder (its voices are style JSONs — drop one in `venv/supertonic/voices/` instead). The refusal happens ahead of the upload being persisted, so no stray `.wav` can appear in the voice dir and be listed as a voice that could never synthesise.
+
 ### `POST /v1/voices/preview`
 
-Same multipart shape as clone, but voice is not persisted. Returns streaming MP3 audio so the client can hear the cloned voice before saving. ElevenLabs and MiniMax clone to a temporary voice, generate preview, then discard.
+Same multipart shape as clone, but voice is not persisted. Returns streaming MP3 audio so the client can hear the cloned voice before saving. ElevenLabs and MiniMax clone to a temporary voice, generate preview, then discard. Refused with the same `501` on engines without cloning.
 
 ### `POST /v1/voices/mix`
 
@@ -633,6 +651,13 @@ Word timestamps on transcription are **unconstrained ASR output** — whisper ma
 
 Align **known text** to audio with torchaudio MMS_FA — wav2vec2 CTC forced alignment (multilingual, ~1100 languages incl. DE/EN). The Viterbi path is constrained to the given text: **words cannot be dropped, added, or hallucinated**. Output word count always equals `text.split().length`. This is what powers batch-stitch boundary trimming.
 
+> **Two homes, one aligner.** nVoice (`POST :2244/v1/audio/align`) runs the same
+> MMS_FA recipe and returns the identical body — it is the general alignment surface
+> for callers that are not doing TTS. nSpeech keeps this copy because stitching aligns
+> *inside* every long render and a network hop there would be a reliability regression.
+> If the two ever disagree on a file, they disagree about a technique; the contract is
+> shared.
+
 ### Request (multipart)
 
 | Part | Type | Required | Description |
@@ -725,7 +750,7 @@ resolution), so a stale name is rejected immediately instead of surfacing mid-ba
   404 naming the expected shape rather than an ElevenLabs round-trip.
 - **Catalogue check** — where nSpeech owns the list: Gemini (30 prebuilt voices) and
   the local engines (`kokoro`, `f5tts`, `f5tts-german`, `chatterbox-turbo`,
-  `vibevoice`). The error names the valid voice ids.
+  `vibevoice`, `supertonic`). The error names the valid voice ids.
 - **Not checked** — ElevenLabs membership (its adapter lists personal voices only,
   so the 20 premade voices that synthesise fine are not in it), MiniMax, xAI and Fish
   (account-scoped lists whose id rules are unverified). Their own 404 is mapped to

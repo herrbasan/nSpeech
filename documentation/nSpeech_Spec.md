@@ -90,6 +90,7 @@ nSpeech is a multi-engine Text-to-Speech service with a unified OpenAI-compatibl
 | Engine | Type | VRAM | Role | Status |
 |--------|------|------|------|--------|
 | **Kokoro** | Local (ONNX, CPU — `gpu:false`) | ~500MB | Always-resident workhorse; survives engine switches | Active |
+| **Supertonic 3** | Local (ONNX, CPU — `gpu:false`) | 0 VRAM (~380MB RAM) | 31 languages, 44.1 kHz native, 10 fixed voices; no cloning, archived upstream | Active |
 | **F5-TTS** | Local (PyTorch) | ~1-2GB EN + 1.35GB DE | Primary GPU quality engine — bilingual EN/DE (auto language routing) | Active |
 | **Chatterbox Turbo** | Local (PyTorch) | ~2GB | GPU alternative (paralinguistic tags) | Active |
 | **VibeVoice** | Local (PyTorch) | ~4-6GB | Multi-speaker dialogue | Parked (flat delivery) |
@@ -98,6 +99,7 @@ nSpeech is a multi-engine Text-to-Speech service with a unified OpenAI-compatibl
 | **Gemini** | Cloud | — | Instruction-driven style | Active |
 | **xAI** | Cloud | — | Alternative cloud option | Active |
 | **Fish S2** | Cloud | — | Evaluation parked (solid, monotone); cloud fallback. Free tier `s2.1-pro-free` | Fallback |
+| **Voxtral TTS 3** | Cloud (via OpenRouter) | — | Cheapest per char ($13/M), 35+ languages, emotion/pace tags. No cloning on this route | Active |
 
 ### 3.2 Deprecated / Abandoned Engines
 
@@ -193,12 +195,13 @@ Each cloud provider registers a **model catalog** — the single source of truth
 | `gemini` | GeminiAdapter | `gemini-3.1-flash-tts-preview` | `gemini-3.1-flash-tts-preview`, `gemini_3_1_flash_tts` |
 | `xai` | XaiAdapter | `xai_grok_tts_1` | `xai_grok_tts_1`, `xai_grok_tts_1_hd` |
 | `fish` | FishAdapter | `fish_s2_1_pro_free` | `fish_s2_1_pro_free`, `fish_s2_1_pro`, `fish_s2_pro`, `fish_s1` |
+| `mistral` | MistralAdapter | `mistral_voxtral_mini_tts_3` | `mistral_voxtral_mini_tts_3` (+ aliases `voxtral`, `voxtral_mini_tts_3`, `mistral_voxtral`) |
 
 Provider-native model names are explicit (no underscore→hyphen normalization): e.g. `minimax_speech_2_8_hd` → `speech-2.8-hd`, `eleven_v3` → `eleven_v3`. Legacy ElevenLabs slugs (e.g. `elevenlabs_turbo_v2_5`) are accepted as aliases and resolve to their canonical model.
 
 ### 4.5 server/chunking.js — Auto-Chunking for Long-Form TTS
 
-Cloud engines have per-request text limits (ElevenLabs ~5000, MiniMax 10000, xAI 15000). When client text exceeds the engine's limit, `speech.js` routes through the chunking module instead of calling `generatePcmStream()` directly.
+Cloud engines have per-request text limits (ElevenLabs ~5000, MiniMax 10000, xAI 15000, Voxtral 15000). When client text exceeds the engine's limit, `speech.js` routes through the chunking module instead of calling `generatePcmStream()` directly.
 
 **Flow:**
 

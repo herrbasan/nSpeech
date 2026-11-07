@@ -33,11 +33,13 @@ const ENGINES = {
     f5tts: { label: 'F5-TTS', icon: 'headphones' },
     'f5tts-german': { label: 'F5-TTS German', icon: 'headphones' },
     vibevoice: { label: 'VibeVoice', icon: 'headphones' },
+    supertonic: { label: 'Supertonic', icon: 'headphones' },
     minimax: { label: 'MiniMax', icon: 'cloud' },
     elevenlabs: { label: 'ElevenLabs', icon: 'cloud' },
     xai: { label: 'xAI / Grok', icon: 'cloud' },
     gemini: { label: 'Gemini', icon: 'cloud' },
     fish: { label: 'Fish S2', icon: 'cloud' },
+    mistral: { label: 'Mistral', icon: 'cloud' },
 };
 
 // Guard flag: true while syncEngineSwitcher() is programmatically setting
