@@ -1,0 +1,198 @@
+<div class="page-mistral-generate">
+    <header style="margin-bottom: var(--nui-space-double)">
+        <h1>Voxtral TTS — Generate</h1>
+        <p class="lead">Mistral's Voxtral TTS 3 — via the direct Mistral API when <code>MISTRAL_API_KEY</code> is set, otherwise through OpenRouter. 35+ languages, 24 kHz mono PCM, and delivery steered by inline tags — emotion and pace are applied to the whole request here.</p>
+    </header>
+
+    <nui-card>
+        <nui-input-group>
+            <label for="mistral-model">Model</label>
+            <nui-select id="mistral-model-select">
+                <select id="mistral-model">
+                    <option value="" disabled selected>Loading models...</option>
+                </select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-voice">Voice</label>
+            <nui-select id="mistral-voice-select">
+                <select id="mistral-voice">
+                    <option value="" disabled selected>Loading voices...</option>
+                </select>
+            </nui-select>
+        </nui-input-group>
+
+        <p class="lead" style="margin-top: calc(var(--nui-space) * -0.5); margin-bottom: var(--nui-space); color: var(--color-shade6); font-size: 0.9em;">
+            The voice decides the spoken language — there is no language field. German is <code>Heidi · de</code>.
+        </p>
+
+        <nui-input-group>
+            <label for="mistral-text">Text</label>
+            <nui-textarea auto-resize max-rows="8" min-rows="5">
+                <textarea id="mistral-text" placeholder="Text to synthesize...">This is Voxtral TTS 3 speaking through nSpeech. The voice sets the language, and the emotion and pace selects are written into the text as inline tags that steer the delivery.</textarea>
+            </nui-textarea>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-emotion">Emotion</label>
+            <nui-select id="mistral-emotion-select">
+                <select id="mistral-emotion">
+                    <option value="">None (voice default)</option>
+                    <option value="calm">calm</option>
+                    <option value="warm">warm</option>
+                    <option value="confident">confident</option>
+                    <option value="curious">curious</option>
+                    <option value="reflective">reflective</option>
+                    <option value="hopeful">hopeful</option>
+                    <option value="playful">playful</option>
+                    <option value="amused">amused</option>
+                    <option value="happy">happy</option>
+                    <option value="excited">excited</option>
+                    <option value="surprised">surprised</option>
+                    <option value="skeptical">skeptical</option>
+                    <option value="critical">critical</option>
+                    <option value="sarcastic">sarcastic</option>
+                    <option value="tense">tense</option>
+                    <option value="anxious">anxious</option>
+                    <option value="urgent">urgent</option>
+                    <option value="determined">determined</option>
+                    <option value="assertive">assertive</option>
+                    <option value="proud">proud</option>
+                    <option value="grateful">grateful</option>
+                    <option value="appreciative">appreciative</option>
+                    <option value="apologetic">apologetic</option>
+                    <option value="somber">somber</option>
+                    <option value="resigned">resigned</option>
+                    <option value="wistful">wistful</option>
+                    <option value="bored">bored</option>
+                    <option value="tired">tired</option>
+                    <option value="sad">sad</option>
+                    <option value="disappointed">disappointed</option>
+                    <option value="frustrated">frustrated</option>
+                    <option value="angry">angry</option>
+                    <option value="disgusted">disgusted</option>
+                    <option value="confused">confused</option>
+                </select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-pace">Pace</label>
+            <nui-select id="mistral-pace-select">
+                <select id="mistral-pace">
+                    <option value="">None (voice default)</option>
+                    <option value="very-slow">very-slow</option>
+                    <option value="slow">slow</option>
+                    <option value="moderate">moderate</option>
+                    <option value="fast">fast</option>
+                    <option value="very-fast">very-fast</option>
+                </select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-button-container gap="medium" data-generate-anchor>
+            <nui-button variant="primary" id="btn-generate">
+                <button type="button">Generate</button>
+            </nui-button>
+        </nui-button-container>
+
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">What this engine does not do</h3>
+        <ul style="color: var(--color-shade6); line-height: 1.6; margin: 0; padding-left: 1.2em;">
+            <li><strong>No speed control.</strong> Voxtral has no rate parameter; use the pace tags. A request's <code>speed</code> is ignored (and logged).</li>
+            <li><strong>No style instructions.</strong> The <code>instructions</code> field is not available at launch — ignored, with a warning.</li>
+            <li><strong>Voice cloning needs the direct API.</strong> Clones are stored by nSpeech as reference clips (see the Voices page). Without <code>MISTRAL_API_KEY</code> the engine falls back to OpenRouter, whose Mistral endpoints cannot carry a reference clip — cloning then answers <code>400 voice_cloning_unavailable</code> instead of quietly using the default voice.</li>
+        </ul>
+    </nui-card>
+</div>
+
+<script type="nui/page">
+const mountGenerate = window.nspeechMountGenerate;
+
+// Language groups in the order a narrator here is most likely to want them.
+const LANGUAGE_ORDER = ['de', 'en-US', 'en-GB', 'fr', 'es', 'it', 'pt', 'nl', 'pl', 'ru', 'uk', 'tr', 'ar', 'hi', 'ja', 'ko', 'zh', 'ca', 'hu', 'no', 'ro', 'vi'];
+
+function init(element, params, nui) {
+    const modelEl = element.querySelector('#mistral-model');
+    const voiceSelect = element.querySelector('#mistral-voice-select');
+    const selectEl = element.querySelector('#mistral-voice');
+    const textArea = element.querySelector('#mistral-text');
+    const emotionEl = element.querySelector('#mistral-emotion');
+    const paceEl = element.querySelector('#mistral-pace');
+    const generateBtn = element.querySelector('#btn-generate');
+
+    function loadVoices() {
+        window.nspeech.client.listVoices('mistral')
+            .then(d => {
+                const voices = d.voices || [];
+                const clones = [];
+                const presets = [];
+                const byLanguage = new Map();
+
+                for (const v of voices) {
+                    if (v.voice_type === 'preset') {
+                        presets.push({ value: v.voice_id, label: '\u2605 ' + v.name });
+                        continue;
+                    }
+                    // Clones first: they are the voices someone made for this
+                    // project, and they carry no language of their own.
+                    if (v.category === 'cloned' || v.voice_type === 'cloned' || v.voice_type === 'mistral_saved') {
+                        clones.push({ value: v.voice_id, label: v.name });
+                        continue;
+                    }
+                    const lang = v.language || 'other';
+                    if (!byLanguage.has(lang)) byLanguage.set(lang, []);
+                    byLanguage.get(lang).push({ value: v.voice_id, label: v.name });
+                }
+
+                const groups = [];
+                if (clones.length) groups.push({ group: 'My Voices (cloned)', options: clones });
+                if (presets.length) groups.push({ group: 'Presets', options: presets });
+
+                const langs = [...byLanguage.keys()].sort((a, b) => {
+                    const ai = LANGUAGE_ORDER.indexOf(a);
+                    const bi = LANGUAGE_ORDER.indexOf(b);
+                    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi) || a.localeCompare(b);
+                });
+                for (const lang of langs) {
+                    groups.push({ group: lang, options: byLanguage.get(lang) });
+                }
+
+                voiceSelect.setItems(groups);
+                if (selectEl.options.length <= 1 && groups.length > 0) {
+                    const first = groups[0].options[0];
+                    if (first) selectEl.value = first.value;
+                }
+            })
+            .catch(() => {});
+    }
+
+    const widget = mountGenerate(element, {
+        filename: 'voxtral-speech.mp3',
+        engine: 'mistral',
+        buildParams: () => {
+            const text = textArea.value.trim();
+            if (!text) return null;
+            const eb = {};
+            if (emotionEl.value) eb.emotion = emotionEl.value;
+            if (paceEl.value) eb.pace = paceEl.value;
+            return {
+                model: modelEl.value || 'mistral',
+                input: text,
+                voice: selectEl.value || 'default',
+                extraBody: eb,
+            };
+        },
+    });
+
+    generateBtn.querySelector('button').addEventListener('click', () => widget.generate());
+    window.nspeechSettings.init(element, 'mistral');
+    window.nspeechLoadModels(modelEl, 'mistral');
+
+    element.show = () => loadVoices();
+    element.hide = () => widget.stop();
+}
+</script>

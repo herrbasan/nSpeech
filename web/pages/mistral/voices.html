@@ -1,0 +1,405 @@
+<div class="page-mistral-voices">
+    <header style="margin-bottom: var(--nui-space-double)">
+        <h1>Voxtral — Voices</h1>
+        <p class="lead">Preset voices ship with the model, and a voice can be cloned from a short recording. Clones are stored by nSpeech as reference clips — every request sends the reference, so nothing expires and no paid Mistral plan is involved.</p>
+    </header>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Clone a voice</h3>
+        <p class="lead" style="margin-bottom: var(--nui-space)">A few seconds of clean speech is enough — no transcript. MP3 or WAV, up to 30 s of reference (Mistral's cap); a longer recording is trimmed at a silence, so you can also hand it a whole narration. Requires <code>MISTRAL_API_KEY</code> — the OpenRouter route cannot carry a reference clip.</p>
+
+        <nui-input-group>
+            <label for="mistral-clone-name">Voice name (URL-safe slug)</label>
+            <nui-input>
+                <input type="text" id="mistral-clone-name" placeholder="herrbasan-de">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-clone-file">Reference recording</label>
+            <nui-input>
+                <input type="file" id="mistral-clone-file" accept="audio/wav,audio/mpeg,.wav,.mp3">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-clone-phrase">Test phrase</label>
+            <nui-textarea min-rows="1" max-rows="3">
+                <textarea id="mistral-clone-phrase">Hello, this is a preview of the cloned voice.</textarea>
+            </nui-textarea>
+        </nui-input-group>
+
+        <nui-button-container gap="medium">
+            <nui-button variant="primary" id="btn-clone-voice">
+                <button type="button">Clone voice</button>
+            </nui-button>
+            <nui-button id="btn-preview-clone">
+                <button type="button">Preview clone</button>
+            </nui-button>
+        </nui-button-container>
+
+        <div id="mistral-clone-status" style="margin-top: var(--nui-space);"></div>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Create a preset</h3>
+        <p class="lead" style="margin-bottom: var(--nui-space)">A preset is a voice plus delivery tags, addressable by its own id from any client.</p>
+
+        <nui-input-group>
+            <label for="mistral-preset-name">Preset name</label>
+            <nui-input>
+                <input type="text" id="mistral-preset-name" placeholder="Narrator (German)">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-preset-id">ID (URL-safe slug)</label>
+            <nui-input>
+                <input type="text" id="mistral-preset-id" placeholder="narrator-de">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-preset-voice">Base voice</label>
+            <nui-select id="mistral-preset-voice-select">
+                <select id="mistral-preset-voice"><option value="">Loading...</option></select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-preset-emotion">Emotion</label>
+            <nui-select id="mistral-preset-emotion-select">
+                <select id="mistral-preset-emotion">
+                    <option value="">None (voice default)</option>
+                    <option value="calm">calm</option>
+                    <option value="warm">warm</option>
+                    <option value="confident">confident</option>
+                    <option value="reflective">reflective</option>
+                    <option value="hopeful">hopeful</option>
+                    <option value="amused">amused</option>
+                    <option value="excited">excited</option>
+                    <option value="skeptical">skeptical</option>
+                    <option value="somber">somber</option>
+                    <option value="sad">sad</option>
+                    <option value="angry">angry</option>
+                </select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-preset-pace">Pace</label>
+            <nui-select id="mistral-preset-pace-select">
+                <select id="mistral-preset-pace">
+                    <option value="">None (voice default)</option>
+                    <option value="very-slow">very-slow</option>
+                    <option value="slow">slow</option>
+                    <option value="moderate">moderate</option>
+                    <option value="fast">fast</option>
+                    <option value="very-fast">very-fast</option>
+                </select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="mistral-preset-phrase">Test phrase</label>
+            <nui-textarea min-rows="1" max-rows="3">
+                <textarea id="mistral-preset-phrase">Hello, this is a preview of the selected voice.</textarea>
+            </nui-textarea>
+        </nui-input-group>
+
+        <nui-button-container gap="medium">
+            <nui-button variant="primary" id="btn-save-preset">
+                <button type="button">Save preset</button>
+            </nui-button>
+            <nui-button id="btn-preview-preset">
+                <button type="button">Preview</button>
+            </nui-button>
+        </nui-button-container>
+
+        <div id="mistral-preset-status" style="margin-top: var(--nui-space);"></div>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Your presets</h3>
+        <div id="mistral-preset-list"><p style="color: var(--color-shade6)">Loading...</p></div>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Catalogue</h3>
+        <p class="lead" style="margin-bottom: var(--nui-space)">Preset voices grouped by the language each one speaks — plus your clones. The spoken language comes from the voice, never from a request field.</p>
+        <div id="mistral-catalogue"><p style="color: var(--color-shade6)">Loading...</p></div>
+    </nui-card>
+
+    <audio id="mistral-preview-audio" controls style="width: 100%; margin-top: var(--nui-space); display: none;"></audio>
+</div>
+
+<script type="nui/page">
+function init(element, params, nui) {
+    var ENGINE = 'mistral';
+    var presetListEl = element.querySelector('#mistral-preset-list');
+    var statusEl = element.querySelector('#mistral-preset-status');
+    var catalogueEl = element.querySelector('#mistral-catalogue');
+    var voiceSelect = element.querySelector('#mistral-preset-voice-select');
+    var voiceSelectEl = element.querySelector('#mistral-preset-voice');
+    var nameInput = element.querySelector('#mistral-preset-name');
+    var idInput = element.querySelector('#mistral-preset-id');
+    var emotionEl = element.querySelector('#mistral-preset-emotion');
+    var paceEl = element.querySelector('#mistral-preset-pace');
+    var phraseEl = element.querySelector('#mistral-preset-phrase');
+    var audioEl = element.querySelector('#mistral-preview-audio');
+    var cloneNameEl = element.querySelector('#mistral-clone-name');
+    var cloneFileEl = element.querySelector('#mistral-clone-file');
+    var clonePhraseEl = element.querySelector('#mistral-clone-phrase');
+    var cloneStatusEl = element.querySelector('#mistral-clone-status');
+    var allVoices = [];
+
+    function setStatus(html, isError) {
+        statusEl.innerHTML = '<span style="color:' + (isError ? 'var(--color-danger)' : 'var(--color-success)') + '">' + html + '</span>';
+    }
+
+    function setCloneStatus(html, isError) {
+        cloneStatusEl.innerHTML = '<span style="color:' + (isError ? 'var(--color-danger)' : 'var(--color-success)') + '">' + html + '</span>';
+    }
+
+    function cloneFile() {
+        var file = cloneFileEl.files && cloneFileEl.files[0];
+        if (!file) {
+            setCloneStatus('Choose a reference recording first (MP3 or WAV).', true);
+            return null;
+        }
+        return file;
+    }
+
+    function loadAll() {
+        window.nspeech.client.listVoices(ENGINE, undefined, true)
+            .then(function(d) {
+                allVoices = d.voices || [];
+                populateDropdown();
+                renderPresets();
+                renderCatalogue();
+            })
+            .catch(function(err) {
+                catalogueEl.innerHTML = '<p style="color:var(--color-danger)">Failed: ' + err.message + '</p>';
+            });
+    }
+
+    function baseVoices() {
+        return allVoices.filter(function(v) { return v.voice_type !== 'preset'; });
+    }
+
+    function populateDropdown() {
+        var clones = [];
+        var byLanguage = {};
+        var order = [];
+        baseVoices().forEach(function(v) {
+            if (v.voice_type === 'cloned' || v.voice_type === 'mistral_saved') {
+                clones.push({ value: v.voice_id, label: v.name });
+                return;
+            }
+            var lang = v.language || 'other';
+            if (!byLanguage[lang]) { byLanguage[lang] = []; order.push(lang); }
+            byLanguage[lang].push({ value: v.voice_id, label: v.name });
+        });
+        var groups = [];
+        if (clones.length) groups.push({ group: 'My Voices (cloned)', options: clones });
+        order.forEach(function(lang) {
+            groups.push({ group: lang, options: byLanguage[lang] });
+        });
+        voiceSelect.setItems(groups);
+        if (voiceSelectEl.options.length <= 1 && groups.length) {
+            voiceSelectEl.value = groups[0].options[0].value;
+        }
+    }
+
+    function extraBody() {
+        var eb = {};
+        if (emotionEl.value) eb.emotion = emotionEl.value;
+        if (paceEl.value) eb.pace = paceEl.value;
+        return eb;
+    }
+
+    function preview(voice, eb) {
+        audioEl.style.display = 'none';
+        setStatus('Rendering preview…', false);
+        window.nspeech.client.speech({
+            model: ENGINE,
+            input: phraseEl.value.trim() || 'Hello.',
+            voice: voice,
+            extraBody: eb,
+        })
+            .then(function(res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.blob();
+            })
+            .then(function(blob) {
+                audioEl.src = URL.createObjectURL(blob);
+                audioEl.style.display = 'block';
+                audioEl.play().catch(function() {});
+                setStatus('Preview ready.', false);
+            })
+            .catch(function(err) {
+                setStatus('Preview failed: ' + err.message, true);
+            });
+    }
+
+    function renderPresets() {
+        var presets = allVoices.filter(function(v) { return v.voice_type === 'preset'; });
+        if (!presets.length) {
+            presetListEl.innerHTML = '<p style="color: var(--color-shade6);">No presets yet.</p>';
+            return;
+        }
+        var html = '<div style="display: grid; gap: var(--nui-space-half);">';
+        presets.forEach(function(p) {
+            html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:var(--nui-space-half);border:1px solid var(--border-shade1-4);border-radius:var(--border-radius1-3);">' +
+                '<div><strong>' + p.name + '</strong> <code style="font-size:0.85em;">' + p.voice_id + '</code><br>' +
+                '<span style="color:var(--color-shade6);font-size:0.85em;">voice: <code>' + (p.base_voice || p.voice || '') + '</code></span></div>' +
+                '<div style="display:flex;gap:var(--nui-space-half);">' +
+                '<nui-button data-preview-preset="' + p.voice_id + '"><button type="button">Preview</button></nui-button>' +
+                '<nui-button variant="danger" data-delete-preset="' + p.voice_id + '"><button type="button">Delete</button></nui-button>' +
+                '</div></div>';
+        });
+        html += '</div>';
+        presetListEl.innerHTML = html;
+
+        presetListEl.querySelectorAll('[data-preview-preset]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                preview(btn.getAttribute('data-preview-preset'), {});
+            });
+        });
+        presetListEl.querySelectorAll('[data-delete-preset]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                var id = btn.getAttribute('data-delete-preset');
+                fetch('/v1/voices/' + encodeURIComponent(id) + '?engine=' + ENGINE, { method: 'DELETE' })
+                    .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                    .then(function() { setStatus('Preset "' + id + '" deleted.', false); loadAll(); })
+                    .catch(function(err) { setStatus('Delete failed: ' + err.message, true); });
+            });
+        });
+    }
+
+    function renderCatalogue() {
+        var clones = [];
+        var byLanguage = {};
+        var order = [];
+        baseVoices().forEach(function(v) {
+            if (v.voice_type === 'cloned' || v.voice_type === 'mistral_saved') {
+                clones.push(v);
+                return;
+            }
+            var lang = v.language || 'other';
+            if (!byLanguage[lang]) { byLanguage[lang] = []; order.push(lang); }
+            byLanguage[lang].push(v);
+        });
+
+        function row(v) {
+            return '<div style="display:flex;align-items:center;justify-content:space-between;padding:var(--nui-space-half);border:1px solid var(--border-shade1-4);border-radius:var(--border-radius1-3);">' +
+                '<div><strong>' + v.name + '</strong><br><code style="font-size:0.8em;color:var(--color-shade6);">' + v.voice_id + '</code></div>' +
+                '<nui-button data-preview-voice="' + v.voice_id + '"><button type="button">Hear</button></nui-button>' +
+                '</div>';
+        }
+
+        var html = '';
+        if (clones.length) {
+            html += '<h4 style="margin: var(--nui-space) 0 var(--nui-space-half);">My Voices (cloned)</h4>';
+            html += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:var(--nui-space-half);">';
+            html += clones.map(row).join('');
+            html += '</div>';
+        }
+        order.sort().forEach(function(lang) {
+            html += '<h4 style="margin: var(--nui-space) 0 var(--nui-space-half);">' + lang + '</h4>';
+            html += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:var(--nui-space-half);">';
+            html += byLanguage[lang].map(row).join('');
+            html += '</div>';
+        });
+        catalogueEl.innerHTML = html;
+
+        catalogueEl.querySelectorAll('[data-preview-voice]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+                preview(btn.getAttribute('data-preview-voice'), extraBody());
+            });
+        });
+    }
+
+    element.querySelector('#btn-preview-preset').querySelector('button').addEventListener('click', function() {
+        preview(voiceSelectEl.value, extraBody());
+    });
+
+    element.querySelector('#btn-clone-voice').querySelector('button').addEventListener('click', function() {
+        var file = cloneFile();
+        if (!file) return;
+        var name = cloneNameEl.value.trim();
+        if (!name) {
+            setCloneStatus('A voice name is required (letters, digits, dot, dash, underscore).', true);
+            return;
+        }
+        setCloneStatus('Uploading reference…', false);
+        window.nspeech.client.cloneVoice({ model: ENGINE, name: name, audio: file })
+            .then(function(result) {
+                var detail = result.format + ', ' + Math.round(result.bytes / 1024) + ' KB, ' + result.seconds + ' s';
+                if (result.trimmed) {
+                    detail += ' — trimmed from ' + result.source_seconds + ' s (the provider accepts at most 30 s of reference)';
+                }
+                setCloneStatus('Cloned "' + result.voice_id + '" (' + detail + '). It is now selectable everywhere.', false);
+                loadAll();
+            })
+            .catch(function(err) {
+                setCloneStatus('Clone failed: ' + err.message, true);
+            });
+    });
+
+    element.querySelector('#btn-preview-clone').querySelector('button').addEventListener('click', function() {
+        var file = cloneFile();
+        if (!file) return;
+        setCloneStatus('Rendering preview (nothing is stored)…', false);
+        window.nspeech.client.previewVoice({
+            model: ENGINE,
+            audio: file,
+            testPhrase: clonePhraseEl.value.trim() || 'Hello.',
+        })
+            .then(function(res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.blob();
+            })
+            .then(function(blob) {
+                audioEl.src = URL.createObjectURL(blob);
+                audioEl.style.display = 'block';
+                audioEl.play().catch(function() {});
+                setCloneStatus('Preview ready — this is the reference speaking.', false);
+            })
+            .catch(function(err) {
+                setCloneStatus('Preview failed: ' + err.message, true);
+            });
+    });
+
+    element.querySelector('#btn-save-preset').querySelector('button').addEventListener('click', function() {
+        var name = nameInput.value.trim();
+        var id = idInput.value.trim();
+        var voice = voiceSelectEl.value;
+        if (!name || !id || !voice) {
+            setStatus('Name, ID and a base voice are required.', true);
+            return;
+        }
+        var eb = extraBody();
+        fetch('/v1/voices/preset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                engine: ENGINE,
+                id: id,
+                name: name,
+                voice: voice,
+                extra_body: Object.keys(eb).length ? eb : undefined,
+            }),
+        })
+            .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, d: d }; }); })
+            .then(function(r) {
+                if (!r.ok) throw new Error(r.d.error ? r.d.error.message : 'save failed');
+                setStatus('Preset "' + id + '" saved.', false);
+                loadAll();
+            })
+            .catch(function(err) { setStatus('Save failed: ' + err.message, true); });
+    });
+
+    loadAll();
+}
+</script>

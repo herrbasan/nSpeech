@@ -19,6 +19,7 @@ import { ElevenLabsAdapter } from './elevenlabs.js';
 import { XaiAdapter } from './xai.js';
 import { GeminiAdapter } from './gemini.js';
 import { FishAdapter } from './fish.js';
+import { MistralAdapter } from './mistral.js';
 import { logger } from '../logger.js';
 
 const log = logger.child('cloud');
@@ -112,6 +113,18 @@ _register('fish', FishAdapter, [
   { id: 'fish_s2_pro',        provider: 's2-pro',        label: 'Fish S2 Pro' },
   { id: 'fish_s1',            provider: 's1',            label: 'Fish S1' },
 ]);
+
+// Voxtral TTS 3 — Mistral's TTS model, reached through OpenRouter (one key,
+// one transport). `provider` is the OpenRouter model id and is sent verbatim.
+// Verified live 2026-10-31: raw PCM bytestream, 24 kHz mono, voice mandatory,
+// no speed control, no style instructions, no cloning on this route.
+_register('mistral', MistralAdapter, [
+  { id: 'mistral_voxtral_mini_tts_3', provider: 'mistralai/voxtral-mini-tts-3-0', label: 'Voxtral TTS 3 (Mistral)', default: true },
+], {
+  'voxtral_mini_tts_3': 'mistral_voxtral_mini_tts_3',
+  'voxtral': 'mistral_voxtral_mini_tts_3',
+  'mistral_voxtral': 'mistral_voxtral_mini_tts_3',
+});
 
 /**
  * Resolve a model string to a cloud adapter (if it matches).
