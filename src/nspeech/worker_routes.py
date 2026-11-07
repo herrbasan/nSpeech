@@ -452,6 +452,22 @@ def create_app(engine_name: str) -> FastAPI:
         except Exception as e:
             raise HTTPException(status_code=503, detail=f"Engine load failed: {e}")
 
+        # Refuse before writing: a stray <name>.wav in the voice dir is listed
+        # as a cloned voice by the cache scan, and this engine could never
+        # synthesise it. Same guard as preview — see the adapter's
+        # `supports_cloning` note.
+        if getattr(engine, "supports_cloning", True) is False:
+            return JSONResponse(
+                status_code=501,
+                content={"error": {
+                    "message": f"{engine_name} does not support voice cloning: the "
+                               f"open-weight release publishes no speaker encoder. "
+                               f"Import a voice-style JSON instead.",
+                    "type": "invalid_request_error",
+                    "code": "cloning_not_supported",
+                }},
+            )
+
         voice_dir = _voice_dir()
         voice_dir.mkdir(parents=True, exist_ok=True)
         wav_path = voice_dir / f"{name}.wav"
@@ -502,6 +518,18 @@ def create_app(engine_name: str) -> FastAPI:
 
         # Force PCM — Node handles all transcoding via ffmpeg.
         output_format = "pcm"
+
+        if getattr(engine, "supports_cloning", True) is False:
+            return JSONResponse(
+                status_code=501,
+                content={"error": {
+                    "message": f"{engine_name} does not support voice cloning: the "
+                               f"open-weight release publishes no speaker encoder. "
+                               f"Import a voice-style JSON instead.",
+                    "type": "invalid_request_error",
+                    "code": "cloning_not_supported",
+                }},
+            )
 
         import tempfile
         tmp_wav = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)

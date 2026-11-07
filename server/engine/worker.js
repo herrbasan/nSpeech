@@ -639,6 +639,23 @@ export class WorkerProcess {
     });
 
     if (resp._stallTimer) clearTimeout(resp._stallTimer);
+
+    // A 4xx/5xx from the worker is a refusal, not a result. Without this a
+    // typed 501 ("this engine cannot clone") arrived as HTTP 200 carrying the
+    // error object, so the dashboard read the failure as success.
+    // previewVoice() has always done this check; cloneVoice() had missed it.
+    if (resp.status >= 400) {
+      const errBuf = resp.body ? Buffer.from(await resp.arrayBuffer()) : Buffer.alloc(0);
+      let code = 'worker_error';
+      let message = errBuf.toString();
+      try {
+        const parsed = JSON.parse(message);
+        code = parsed.error?.code ?? parsed.detail?.code ?? code;
+        message = parsed.error?.message ?? parsed.detail ?? message;
+      } catch { /* not JSON — keep the raw body */ }
+      throw new WorkerError(resp.status, code, message);
+    }
+
     const data = await resp.json();
     return data;
   }

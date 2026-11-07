@@ -1,0 +1,165 @@
+<div class="page-supertonic-voices">
+    <header style="margin-bottom: var(--nui-space-double)">
+        <h1>Supertonic — Voices</h1>
+        <p class="lead">Ten fixed speaker styles ship with the checkpoint: five male (M1–M5) and five female (F1–F5). Every style speaks all 31 languages, and any imported style below them behaves identically. No cloning — see below.</p>
+    </header>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Preview</h3>
+        <nui-input-group>
+            <label for="sv-phrase">Phrase</label>
+            <nui-input>
+                <input type="text" id="sv-phrase" style="width: 100%"
+                       value="The workshop lights stayed on long after everyone else had gone home.">
+            </nui-input>
+        </nui-input-group>
+        <nui-input-group>
+            <label for="sv-language">Language</label>
+            <nui-select id="sv-language-select">
+                <select id="sv-language">
+                    <option value="na" selected>Language-agnostic (na)</option>
+                    <option value="en">English</option>
+                    <option value="de">German</option>
+                    <option value="fr">French</option>
+                    <option value="es">Spanish</option>
+                    <option value="it">Italian</option>
+                    <option value="nl">Dutch</option>
+                    <option value="pt">Portuguese</option>
+                    <option value="pl">Polish</option>
+                    <option value="ru">Russian</option>
+                    <option value="uk">Ukrainian</option>
+                    <option value="cs">Czech</option>
+                    <option value="sk">Slovak</option>
+                    <option value="hr">Croatian</option>
+                    <option value="sl">Slovenian</option>
+                    <option value="ro">Romanian</option>
+                    <option value="bg">Bulgarian</option>
+                    <option value="hu">Hungarian</option>
+                    <option value="el">Greek</option>
+                    <option value="da">Danish</option>
+                    <option value="sv">Swedish</option>
+                    <option value="fi">Finnish</option>
+                    <option value="et">Estonian</option>
+                    <option value="lv">Latvian</option>
+                    <option value="lt">Lithuanian</option>
+                    <option value="tr">Turkish</option>
+                    <option value="ar">Arabic</option>
+                    <option value="hi">Hindi</option>
+                    <option value="id">Indonesian</option>
+                    <option value="vi">Vietnamese</option>
+                    <option value="ja">Japanese</option>
+                    <option value="ko">Korean</option>
+                </select>
+            </nui-select>
+        </nui-input-group>
+        <p id="sv-status" style="color: var(--color-shade6)">Pick a voice to hear it.</p>
+        <audio id="sv-audio" controls style="width: 100%; margin-top: var(--nui-space); display: none;"></audio>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Speaker styles</h3>
+        <div id="sv-list"><p style="color: var(--color-shade6)">Loading...</p></div>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Adding voices</h3>
+        <p class="lead">There is no cloning. A voice is a JSON file holding two float tensors (<code>style_ttl</code> and <code>style_dp</code>); turning a recording into those tensors needs Supertone's speaker encoder, which was never published with the weights — the service that did it (Voice Builder) has been offline since 2026-08-31.</p>
+        <p style="color: var(--color-shade6)">Drop a <code>.json</code> style into <code>venv/supertonic/voices/</code> and it appears in this list under its filename, because the listing is a directory scan. Free collections exist (for example <code>superclonica-tts/supertonic-voices</code> and <code>ivan23456-super/supertonic3-trained-voice-styles</code>) — check each one's licence, several are CC BY-NC. A <code>POST /v1/voices/clone</code> answers <code>501 cloning_not_supported</code> rather than failing halfway.</p>
+    </nui-card>
+</div>
+
+<script type="nui/page">
+const ENGINE = 'supertonic';
+
+function init(element, params, nui) {
+    const listEl = element.querySelector('#sv-list');
+    const phraseEl = element.querySelector('#sv-phrase');
+    const languageEl = element.querySelector('#sv-language');
+    const audioEl = element.querySelector('#sv-audio');
+    const statusEl = element.querySelector('#sv-status');
+
+    function setStatus(text, isError) {
+        statusEl.textContent = text;
+        statusEl.style.color = isError ? 'var(--color-danger, #c0392b)' : 'var(--color-shade6)';
+    }
+
+    function preview(voice) {
+        audioEl.style.display = 'none';
+        setStatus('Rendering ' + voice + '…', false);
+        const body = {
+            model: ENGINE,
+            input: phraseEl.value.trim() || 'Hello.',
+            voice: voice,
+            extra_body: {},
+        };
+        if (languageEl.value && languageEl.value !== 'na') body.extra_body.language = languageEl.value;
+        window.nspeech.client.speech(body)
+            .then(function(res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.blob();
+            })
+            .then(function(blob) {
+                audioEl.src = URL.createObjectURL(blob);
+                audioEl.style.display = 'block';
+                audioEl.play().catch(function() {});
+                setStatus('Playing ' + voice + '.', false);
+            })
+            .catch(function(err) {
+                setStatus('Preview failed: ' + err.message, true);
+            });
+    }
+
+    function render(voices) {
+        if (!voices.length) {
+            listEl.innerHTML = '<p style="color: var(--color-shade6)">No speaker styles found.</p>';
+            return;
+        }
+        // Group by id shape, not by category: the ten shipped styles are F1-F5 /
+        // M1-M5, and anything else is an imported or trained style.
+        const isBuiltin = (id) => /^[FM][1-9]$/.test(id);
+        const groups = [
+            { label: 'Female (F1–F5)', voices: voices.filter(v => /^F[1-9]$/.test(v.voice_id)) },
+            { label: 'Male (M1–M5)', voices: voices.filter(v => /^M[1-9]$/.test(v.voice_id)) },
+            { label: 'Imported / trained', voices: voices.filter(v => !isBuiltin(v.voice_id)) },
+        ];
+        listEl.innerHTML = '';
+        for (const group of groups) {
+            if (!group.voices.length) continue;
+            const heading = document.createElement('h4');
+            heading.textContent = group.label;
+            heading.style.margin = 'var(--nui-space) 0 var(--nui-space-half)';
+            listEl.appendChild(heading);
+            for (const voice of group.voices) {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:center;gap:var(--nui-space);padding:var(--nui-space-quarter) 0';
+                const name = document.createElement('span');
+                name.textContent = voice.voice_id;
+                name.style.cssText = 'min-width:3rem;font-variant-numeric:tabular-nums';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.textContent = 'Preview';
+                btn.style.cssText = 'cursor:pointer';
+                btn.addEventListener('click', function() { preview(voice.voice_id); });
+                row.appendChild(name);
+                row.appendChild(btn);
+                listEl.appendChild(row);
+            }
+        }
+    }
+
+    window.nspeech.client.listVoices(ENGINE)
+        .then(function(d) {
+            render((d.voices || []).filter(function(v) {
+                return v.category === 'builtin' || v.category === 'cloned';
+            }));
+        })
+        .catch(function(err) {
+            listEl.innerHTML = '<p style="color: var(--color-shade6)">Voice listing failed: ' + err.message + '</p>';
+        });
+
+    element.show = function() {};
+    element.hide = function() {
+        audioEl.pause();
+    };
+}
+</script>

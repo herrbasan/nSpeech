@@ -1,0 +1,191 @@
+<div class="page-supertonic-generate">
+    <header style="margin-bottom: var(--nui-space-double)">
+        <h1>Supertonic — Generate</h1>
+        <p class="lead">On-device ONNX, CPU only. 31 languages from one 99M checkpoint, 44.1 kHz native audio. No clone step — ten fixed speaker styles.</p>
+    </header>
+
+    <nui-card>
+        <nui-input-group>
+            <label for="st-voice">Voice</label>
+            <nui-select id="voice-select">
+                <select id="st-voice">
+                    <option value="M1" selected>M1</option>
+                </select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="st-text">Text</label>
+            <nui-textarea auto-resize grow-on-load min-rows="5">
+                <textarea id="st-text" placeholder="Text to synthesize...">The workshop lights stayed on long after everyone else had gone home. She listened to the old recorder wind down, then wrote three sentences she would delete in the morning.
+
+Die Werkstatt blieb noch lange hell, nachdem alle anderen gegangen waren.</textarea>
+            </nui-textarea>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="st-speed">Speed (duration divisor): <span id="st-speed-val">1.05</span></label>
+            <nui-input>
+                <input type="range" id="st-speed" min="0.7" max="1.4" step="0.05" value="1.05" style="width: 100%">
+            </nui-input>
+            <p style="color: var(--color-shade6); font-size: 0.85em; margin-top: var(--nui-space-quarter);">Divides the predicted duration — it is not a playback rate. 1.3 renders ~24% shorter audio.</p>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="st-steps">Denoising steps (total_step): <span id="st-steps-val">8</span></label>
+            <nui-input>
+                <input type="range" id="st-steps" min="4" max="32" step="4" value="8" style="width: 100%">
+            </nui-input>
+            <p style="color: var(--color-shade6); font-size: 0.85em; margin-top: var(--nui-space-quarter);">4 = ~9–11x real-time, 8 = ~5–6x (default), 16 = ~2.5–3x, 32 = ~1.25–1.6x. Word error rate did not improve past 8 in nSpeech measurements.</p>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="st-language">Language</label>
+            <nui-select id="st-language-select">
+                <select id="st-language">
+                    <option value="na" selected>Language-agnostic (na)</option>
+                    <option value="en">English</option>
+                    <option value="de">German</option>
+                    <option value="fr">French</option>
+                    <option value="es">Spanish</option>
+                    <option value="it">Italian</option>
+                    <option value="nl">Dutch</option>
+                    <option value="pt">Portuguese</option>
+                    <option value="pl">Polish</option>
+                    <option value="ru">Russian</option>
+                    <option value="uk">Ukrainian</option>
+                    <option value="cs">Czech</option>
+                    <option value="sk">Slovak</option>
+                    <option value="sl">Slovenian</option>
+                    <option value="hr">Croatian</option>
+                    <option value="bg">Bulgarian</option>
+                    <option value="ro">Romanian</option>
+                    <option value="hu">Hungarian</option>
+                    <option value="el">Greek</option>
+                    <option value="da">Danish</option>
+                    <option value="sv">Swedish</option>
+                    <option value="fi">Finnish</option>
+                    <option value="et">Estonian</option>
+                    <option value="lv">Latvian</option>
+                    <option value="lt">Lithuanian</option>
+                    <option value="tr">Turkish</option>
+                    <option value="ar">Arabic</option>
+                    <option value="hi">Hindi</option>
+                    <option value="id">Indonesian</option>
+                    <option value="vi">Vietnamese</option>
+                    <option value="ja">Japanese</option>
+                    <option value="ko">Korean</option>
+                </select>
+            </nui-select>
+            <span style="color: var(--color-shade6); font-size: 0.85em;">Written into the text as a &lt;lang&gt; tag. "na" is the model's own language-agnostic mode — leave it unless you are mixing languages.</span>
+        </nui-input-group>
+
+        <nui-input-group>
+            <nui-input>
+                <input type="checkbox" id="st-batch">
+                <label for="st-batch">Batch mode (full render before playback — no streaming)</label>
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="st-clean">Text cleaning</label>
+            <nui-checkbox>
+                <input type="checkbox" id="st-regex-clean" checked>
+                <span>Regex clean (in browser) — strip markdown before sending. Default; best results in tests.</span>
+            </nui-checkbox>
+            <nui-checkbox>
+                <input type="checkbox" id="st-clean">
+                <span>LLM date pass (server) — regex clean + dates as spoken words with correct grammar. Needs the local gateway.</span>
+            </nui-checkbox>
+        </nui-input-group>
+
+        <nui-button-container gap="medium" data-generate-anchor>
+            <nui-button variant="primary" id="btn-generate">
+                <button type="button">Generate</button>
+            </nui-button>
+        </nui-button-container>
+    </nui-card>
+</div>
+
+<script type="nui/page">
+const mountGenerate = window.nspeechMountGenerate;
+const cleanMarkdown = window.nspeech.cleanMarkdown;
+
+function init(element, params, nui) {
+    const voiceSelect = element.querySelector('#voice-select');
+    const selectEl = element.querySelector('#st-voice');
+    const textArea = element.querySelector('#st-text');
+    const speedEl = element.querySelector('#st-speed');
+    const speedVal = element.querySelector('#st-speed-val');
+    const stepsEl = element.querySelector('#st-steps');
+    const stepsVal = element.querySelector('#st-steps-val');
+    const languageEl = element.querySelector('#st-language');
+    const batchEl = element.querySelector('#st-batch');
+    const llmCleanEl = element.querySelector('#st-clean');
+    const regexCleanEl = element.querySelector('#st-regex-clean');
+    const generateBtn = element.querySelector('#btn-generate');
+
+    function autoResize(ta) {
+        ta.style.height = 'auto';
+        ta.style.height = ta.scrollHeight + 'px';
+    }
+    textArea.addEventListener('input', () => autoResize(textArea));
+    autoResize(textArea);
+
+    const cleanFn = cleanMarkdown;
+
+    llmCleanEl.addEventListener('change', () => {
+        if (llmCleanEl.checked) regexCleanEl.checked = false;
+    });
+    regexCleanEl.addEventListener('change', () => {
+        if (regexCleanEl.checked) llmCleanEl.checked = false;
+    });
+
+    speedEl.addEventListener('input', () => { speedVal.textContent = speedEl.value; });
+    stepsEl.addEventListener('input', () => { stepsVal.textContent = stepsEl.value; });
+
+    function loadVoices() {
+        window.nspeech.client.listVoices('supertonic')
+            .then(d => {
+                const usable = (d.voices || [])
+                    .filter(v => v.category === 'builtin' || v.category === 'cloned')
+                    .map(v => ({ value: v.voice_id, label: v.voice_id }));
+                if (usable.length) voiceSelect.setItems(usable);
+            })
+            .catch(() => {});
+    }
+
+    const widget = mountGenerate(element, {
+        filename: 'supertonic-speech.mp3',
+        buildParams: () => {
+            const text = textArea.value.trim();
+            if (!text) return null;
+
+            const eb = { total_step: parseInt(stepsEl.value, 10) };
+            if (languageEl.value && languageEl.value !== 'na') eb.language = languageEl.value;
+            if (batchEl.checked) eb.batch = true;
+
+            let inputText = text;
+            if (llmCleanEl.checked) {
+                eb.clean = 'llm';
+            } else if (regexCleanEl.checked) {
+                inputText = cleanFn(text);
+            }
+
+            return {
+                model: 'supertonic',
+                input: inputText,
+                voice: selectEl.value || 'M1',
+                speed: parseFloat(speedEl.value),
+                extraBody: eb,
+            };
+        },
+    });
+
+    generateBtn.querySelector('button').addEventListener('click', () => widget.generate());
+    window.nspeechSettings.init(element, "supertonic");
+
+    element.show = () => loadVoices();
+    element.hide = () => widget.stop();
+}
+</script>

@@ -1,0 +1,5 @@
+# Supertonic 3 — on-device ONNX TTS (CPU only).
+# Weights are not a pip package: scripts/fetch-supertonic.py pulls the archived
+# snapshot from huggingface.co/supertone-oss-archive/supertonic-3.
+onnxruntime==1.23.1
+scipy>=1.11

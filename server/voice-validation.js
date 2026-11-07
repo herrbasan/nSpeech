@@ -48,6 +48,7 @@ const CATALOG_AUTHORITATIVE = new Set([
   'f5tts-german',
   'chatterbox-turbo',
   'vibevoice',
+  'supertonic',
 ]);
 
 /** Provider id shapes verified against the live API — see the module docblock. */

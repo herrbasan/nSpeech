@@ -275,6 +275,12 @@ function _store(engineName, voices) {
  * @returns {Promise<{voices: Array}>}
  */
 export async function refresh(engineName) {
+  // Load the disk snapshot first: a cold process (a probe, a script) that
+  // refreshes without ever calling get() would otherwise rebuild a local
+  // engine from its disk scan alone and persist it WITHOUT the built-in
+  // catalogue — silently destroying the restart-survival layer it just read.
+  _ensureLoaded();
+
   // Collapse concurrent refreshes of the same engine into one fetch — startup
   // warm-up and a cold client request would otherwise both hit the provider.
   const running = _inFlight.get(engineName);

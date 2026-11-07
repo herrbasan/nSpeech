@@ -49,5 +49,11 @@
     "gpu": true,
     "stream_timeout_ms": 600000,
     "health_check_timeout_ms": 300000
+  },
+  "supertonic": {
+    "venv_python": "venv/supertonic/env/Scripts/python.exe",
+    "worker_module": "nspeech.worker_server",
+    "gpu": false,
+    "health_check_timeout_ms": 60000
   }
 }

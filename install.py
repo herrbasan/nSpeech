@@ -38,7 +38,7 @@ VENV_BASE = PROJECT_ROOT / "venv"
 # Installable engines. 'chatterbox' creates a shared venv for all three
 # model variants (chatterbox-turbo, chatterbox-eng, chatterbox-mtl).
 # At runtime, each variant is a separate engine entry in registry.json.
-ENGINES = ["kokoro", "chatterbox", "dots", "f5tts", "vibevoice", "audio8", "all"]
+ENGINES = ["kokoro", "chatterbox", "dots", "f5tts", "vibevoice", "audio8", "supertonic", "all"]
 
 # Chatterbox variants — all share venv/chatterbox/env/ but have separate
 # voice directories. Created during chatterbox install.
@@ -58,6 +58,7 @@ ENGINE_PATCHES = {
     "f5tts": [],
     "vibevoice": [],
     "audio8": [],
+    "supertonic": [],
 }
 
 
@@ -489,6 +490,13 @@ def download_models(python, engine):
                     dest.unlink()
                 sys.exit(1)
 
+    elif engine == "supertonic":
+        # The repository and weights are archived; scripts/fetch-supertonic.py
+        # pins the HF revision and pulls only the 16 files inference needs
+        # (382 MB). No SDK: every `supertonic` release still resolves the
+        # retired `Supertone` namespace for its auto-download.
+        run([str(python), str(PROJECT_ROOT / "scripts" / "fetch-supertonic.py")])
+
     elif engine == "dots":
         # dots.tts repo is cloned into the model directory.
         # The adapter expects venv/dots/models/dots.tts/src/ on sys.path.
@@ -633,7 +641,7 @@ def install_engine_full(engine, args):
         if patch_func == "patch_chatterbox":
             patch_chatterbox(python)
 
-    if args.models or engine == "kokoro":
+    if args.models or engine in ("kokoro", "supertonic"):
         download_models(python, engine)
 
     all_ok = verify_engine(python, engine)
