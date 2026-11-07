@@ -15,6 +15,7 @@ A reliable, consistent TTS **and STT** service with a simple, powerful API that 
 | Engine | Role | VRAM | Status |
 |--------|------|------|--------|
 | **Kokoro** | Always-available workhorse | ~500MB | Primary CPU/slim GPU option |
+| **Supertonic 3** | CPU, 31 languages, 44.1 kHz, 10 fixed voices | 0 VRAM (382MB RAM/disk) | Active (2026-11-05) — archived upstream; no cloning |
 | **F5-TTS** | Primary GPU quality engine — bilingual EN/DE | ~1-2GB (EN) + 1.35GB (DE) | **User verdict: "fast and better than Chatterbox"** (2026-08-16); German "quite good" at cfg 1.5 (2026-08-29) |
 | **Chatterbox Turbo** | GPU alternative | ~2GB | Paralinguistic tags, exaggeration param |
 | **VibeVoice** | Multi-speaker dialogue | ~4-6GB | Parked — works but flat delivery. Unique value: multi-speaker |
@@ -22,6 +23,7 @@ A reliable, consistent TTS **and STT** service with a simple, powerful API that 
 | **ElevenLabs** | Premium cloud | — | Active |
 | **Gemini** | Instruction-driven style | — | Active |
 | **xAI** | Alternative cloud | — | Active |
+| **Voxtral TTS 3** | Cheapest cloud per char ($13/M), 35+ languages | — | Active (2026-10-31) — direct API with cloning; OpenRouter as the no-key fallback |
 
 **F5-TTS notes:** voices are `name.wav` + `name.f5tts.txt` transcript sidecar (both required). Clone auto-trims ref to ~12s at a silence, resamples to 24kHz, auto-transcribes (faster-whisper). Internal chunking with cross-fade — pass full text, single yield. Tunables via `extra_body`: `speed` (duration divisor, 0.8=25% slower), `nfe_step` (16=fast, 64=audiobook), `cfg_strength`, `sway_sampling_coef`, `seed`. Render ~4-7× real-time on 4090.
 
@@ -51,6 +53,118 @@ The dashboard is the **admin UI** — voice creation, preset management, engine 
 ---
 
 ## Activity Log
+
+### 2026-11-06 — Breeze TTS 2 evaluated and parked (German claimed, sounds bad)
+
+**Asked:** look at `huggingface.co/BreezeBlue/Breeze-TTS-2`. **Verdict: parked, not integrated** — no code touched, no registry entry, no docs page. Recorded here so a future session does not re-run the evaluation.
+
+It is a genuinely strong model — 3.47B BF16, #1 open-weight on the Artificial Analysis TTS Elo, <40 ms TTFA and 0.32 RTF on an H100 warm fast path, streaming mono 24 kHz s16le PCM (exactly nSpeech's PCM contract), a `/v1/audio/speech` multipart API, and clone / **voice design** (reference-free, from a natural-language description) / voice direction (clone + instruction) / inline vocal events (`(sigh)`, `(cough)` EN, `[笑]` ZH). Source is Apache-2.0; `requirements.txt` lists no flash-attn.
+
+**German is claimed, not delivered — and that corrects an earlier reading of this evaluation.** The HF card says bilingual EN/ZH (`cardData.language: ["en","zh"]`, no `de` in the card or any example), but `breezeblue.ai/breeze-tts-2#multilingual-speech` advertises **51 languages with accent control** — on a page that sells the *hosted* BreezeBlue Creator and API (`voc_…` voice ids, WebSocket realtime SDK), not the open weights. The checkpoint has no architectural language gate either: `config.json` carries a **T5Gemma2 text encoder** (26 layers, `model_type: t5gemma2_text`) and **no language token, id, or embedding**, so the language is emergent from the text and nothing structurally restricts German. The decisive evidence is the ear, not the metadata: **the official German demo on that same page sounds bad** (David, 2026-11-06). A quality failure on the vendor's own hosted path is stronger evidence than an untested hope for the self-hosted one — and it is the path that gets the most tuning.
+
+**Three blockers, hardest first:**
+
+1. **German quality.** As above: supported by claim, rejected by ear. That is the gap Supertonic was adopted to close and F5's second checkpoint exists to serve, so Breeze cannot take the workhorse role and cannot replace F5 on this showing.
+2. **~7.7 GiB VRAM eager** (12 GB GPU "minimum recommended"), **14.4 GiB** with `--fast-all` — against a 4–6 GB TTS budget. With 12 GB pinned to Gemma 27B on the 4090 there is ~11 GB free, so it would fit *alone*: it would have to be the only GPU engine resident, evicting F5. That contradicts the current policy (F5 preferred GPU engine, cloud stateless).
+3. **License is stricter than CC-BY-NC in wording.** Code is Apache-2.0, weights are the custom *BreezeBlue Research and Non-Commercial License v1.1*, which explicitly excludes commercial use of **self-hosted Outputs** — not just the weights.
+
+Declared Linux + CUDA with a sm90 Docker image as the tested path; Windows was never probed. flash-attn is absent from `requirements.txt` but the text encoder still declares `preferred_attn_implementation: flash_attention_2`, so the Windows question is open rather than answered — the VibeVoice parallel is suggestive, not decisive.
+
+One more ceiling worth knowing if this is ever revisited: `generation_config.json` caps `max_new_tokens` at 750 against a Mimi codec at 12.5 frames/s, i.e. **~60 s of audio per request**. Long-form would go through nSpeech's chunker like any cloud engine.
+
+**The one capability nSpeech has none of is voice design** — a voice invented from prose with no reference audio. That, or a future judgement that F5's English clone fidelity is insufficient, is what would reopen this. Note that notepad idea #80 (**Ming-3.0-tts**, MIT, native German) already targets the real gap — that one is the F5-replacement candidate, not this.
+
+### 2026-11-05 — Supertonic 3 integrated (local, CPU, archived upstream)
+
+**Asked:** try out `github.com/supertone-oss-archive/supertonic`.
+
+**User verdict after listening (2026-11-05): F5-level quality, German out of the box.** Kokoro speaks no German at all, so the intent is that Supertonic becomes the Kokoro replacement — the always-resident CPU workhorse with real language coverage rather than a curiosity.
+
+**What it is.** Supertonic 3 — Supertone's on-device TTS, ~99M params across four ONNX graphs (duration predictor 3.5 MB, text encoder 34.7 MB, flow vector estimator 244.7 MB, vocoder 96.7 MB = 382 MB total). CPU only, 31 languages from one checkpoint, 44.1 kHz native output, 10 fixed speaker styles, 10 inline expression tags. MIT code, **OpenRAIL-M weights**.
+
+**The repository is archived and that changes the shape of the integration.** Development ended after a July-2026 notice; the hosted Voice Builder closed 2026-08-31. Consequences: no upstream fixes; the `supertonic` PyPI package is unusable (its auto-download still resolves the retired `Supertone` HF namespace), so nSpeech fetches pinned HF revision `aafc6e32…` with `scripts/fetch-supertonic.py` and runs the graphs itself; and **there is no cloning** — a voice is a JSON of two float tensors, and the service that produced custom ones no longer exists.
+
+**Measured before wiring it in** (Ryzen 9 5950X, 16C/32T, ONNX Runtime 1.23.1):
+
+| config | real-time factor | time to first audio |
+|---|---|---|
+| 4 steps | 8.7–11.5x | 0.8–1.0 s |
+| 8 steps (archive default) | 5.0–6.1x | 1.5–1.9 s |
+| 16 steps | 2.5–3.2x | 2.9–3.6 s |
+| 32 steps | 1.25–1.6x | 5.8–7.3 s |
+
+- **Threads:** quieter runs put 8 intra-op threads ahead of ONNX's default (one per physical core) — 6.97x vs 6.12x at 8 steps — but under background load the gap closes (4.89x vs 4.90x), and 32 threads is always worse. Adapter defaults to `min(8, cpu_count)`, `NSPEECH_SUPERTONIC_THREADS` overrides.
+- **Ranges, not point estimates:** repeat runs on the same box varied ~20 % with incidental desktop load.
+- **Model load 0.6 s.** Narration-sized request (1,162 chars English) → 66.0 s audio in 11.3 s wall; German 1,267 chars → 74.8 s in 12.3 s.
+- **WER round trip** (faster-whisper large-v3 int8 over 18 renders): prose 0–3.3 %, the two long-form cases 0.9 % / 0.4 % over 214/228 words — **no repeat or skip failures**, which is the failure mode the archive claims to have fixed. Step count made no consistent difference. `na` scored 0.4 % mean vs 0.8 % for an explicit tag on the same texts (inside noise) but renders ~5 % longer audio.
+- **Numbers are the weak spot and stay unverified.** The archive's own comparison claims correct reading of `$5.2M`, `(212) 555-0142 ext. 402`, `30kph`; the round trip read back `"5 2 ml"`, `"x for order 2"`, `"30k fee"`, and the German phone number as the wrong digits. Some of that is ASR artefact — separating the two needs an ear, so nothing is claimed.
+
+**Two things the model does that would have shipped as bugs:**
+
+1. **Every chunk arrives buried in silence** — ~600 ms leading, ~700–800 ms trailing. The worker streams tensors straight into the ffmpeg pipe, so back-to-back chunks would carry ~1.3 s of dead air at each join plus 600 ms before the first word. `_trim_edges()` cuts to a 20 ms head guard and 250 ms tail (RMS < 0.008 over 20 ms windows — the thresholds measured in `server/dialogue-audio.js`, so both paths agree on "silence"), with 5 ms fades. Measured before and after: joins went from ~1.35 s to ~270 ms.
+2. **Language is text, not an input.** The processor wraps the sentence in literal `<de>…</de>` tags; there is no language tensor. An unset `language` therefore becomes `na` — the model's own language-agnostic mode — rather than a guess from nSpeech's EN/DE detector, because Supertonic knows far more languages than that detector does. An unknown code is a `400`, never a silently-unseen tag.
+
+**Also:** `speed` is a duration divisor (1.3 renders ~24 % shorter audio), not a playback rate; `seed` is accepted by the API and **ignored** — the initial latent is fresh `np.random.randn` noise per call and the release exposes no seed, so identical requests are not byte-identical; a character missing from `unicode_indexer.json` raises naming the code point instead of being fed to the model as an invalid id.
+
+**Built:** `src/nspeech/engines/supertonic.py` (adapter; pipeline ported from the archive's MIT `py/helper.py`, ~200-char sentence chunking so the first chunk is the first audio, 44.1→24 kHz via exact 80/147 `resample_poly`); `server/engine/registry.json` entry (`gpu:false`, so it survives GPU engine switches like Kokoro); `requirements/supertonic.txt`; `install.py` engine + `scripts/fetch-supertonic.py` wiring; `server/voice-validation.js` catalogue membership (the 10 styles are authoritative — a bad voice is a 404, not a 500); `web/js/app.js` nav; dashboard pages `web/pages/supertonic/{generate,voices}.html`; `docs/providers/supertonic.md`; API reference engine tables.
+
+**Verified:** `scripts/smoke-supertonic.py` — resolves through `nspeech.tts.get_engine` (not a direct import), 10 styles, an imported custom style usable, 1-D float32 24 kHz tensors, `is_final` only on the last chunk, unknown voice → `FileNotFoundError` (404), bad language → `ValueError` (400), zero-width stripped, unencodable symbol named. `scripts/probe-supertonic-routes.py` — the real clone/preview handlers with a stubbed engine: 501 before any write, voice dir untouched, and a cloning-capable engine still passing through. `scripts/probe-supertonic.py` (30 renders + `--threads` / `--joins` / `--long`) and `scripts/probe-supertonic-wer.py`. Ear-test audio in `logs/supertonic-eval/`.
+
+**Cloning: there is none, and the dashboard says so.** The archive README is explicit ("does not include an official voice-cloning pipeline"), the four published graphs contain no speaker encoder, and the hosted Voice Builder that turned a recording into a style JSON is gone — `supertonic.supertone.ai` answers **404** for every path, `supertone.ai` now serves an unrelated brand. The zero-shot demo pairs on the model card are the *hosted* model. So `POST /v1/voices/clone` answers **`501 cloning_not_supported`**, and the import path is the voice path.
+
+**Guard, and the bug it exposed.** The worker's clone route accepted any engine: for Supertonic it wrote `<name>.wav` into the voice dir, failed inside `clone()`, and answered 500 — leaving a wav that `voice-cache.js` lists as a **cloned voice** (this engine configures no sidecar rule), which would then fail at synthesis. Fixed with `supports_cloning = False` on the adapter and a check in both `/v1/voices/clone` and `/v1/voices/preview` that returns 501 **before** the upload is written. Underneath that sat a second, pre-existing defect: `Worker.cloneVoice()` did `resp.json()` without checking `resp.ok`, so a typed 501 from the worker reached the client as **HTTP 200 with the error object inside** — the dashboard would have read the refusal as success. `previewVoice()` had always checked; clone did not. Both now raise a `WorkerError` carrying the status and the worker's own error code.
+
+**Imported styles.** The adapter scans `voice_styles/` (the snapshot) *and* `NSPEECH_VOICE_DIR` (`venv/supertonic/voices/`, custom styles win on a name collision), so dropping a style JSON in creates a voice with no new endpoint and no write inside the model snapshot. Styles report `builtin` from the snapshot and `cloned` from the voice dir, so a client can tell them apart; the voices page groups by id shape instead, which works whether or not the worker has been restarted.
+
+**The free collections, and a real bug they exposed.** `scripts/fetch-supertonic-voices.py` pulls 13 styles from `superclonica-tts/supertonic-voices` (8 character impressions) and `ivan23456-super/supertonic3-trained-voice-styles` (5, **CC BY-NC 4.0** — non-commercial). `Putin.json` is deliberately skipped: a real public figure, and OpenRAIL-M forbids impersonation without consent. Rendering all 26 samples found the collections are **mastered far hotter than the shipped styles** — built-ins peak 0.40–0.57, imports 0.84–1.50, five of them above full scale. `audio_formats._soft_limit` does not actually bound the output (a 1.5 peak returns 1.14), so the int16 cast would have overflowed and distorted. Fixed with `_limit_peak` at 0.95 — the same threshold and formula the F5 adapter already used for BigVGAN. After it, all 26 renders measure ≤ 0.95 and the built-ins are unaffected. The voices page had a matching flaw: it grouped by `startsWith('F')`/`startsWith('M')`, so lowercase ids like `maya` were dropped entirely; grouping is now by id shape with an "Imported / trained" bucket.
+
+**Restart required:** registry, adapter, `/v1/models`, `/v1/voices`. Dashboard files are static.
+
+**Verified live after the restart (2026-11-05, port 2233):** `/v1/models` advertises `supertonic`; `/v1/admin/engines` reports `gpu:false, is_loaded:true`; `/v1/voices?engine=supertonic` returns the 10 built-ins. `POST /v1/audio/speech` (`M1`, `language: de`, 8 steps) returned **48,960 bytes of MP3 — 6.12 s, mono 32 kHz 64 kb/s — in 1.54 s**, and ffprobe decoded it, so the transcode path is clean. `POST /v1/voices/clone` answered **501 `cloning_not_supported`** through the full Node→worker path and left the voice dir empty — the `Worker.cloneVoice()` status fix is what makes that visible, since without it the 501 would have arrived as HTTP 200. An unknown voice answered `404 voice_not_found` naming the valid ids. In the dashboard: the engine switcher lists Supertonic, the Home grid shows `cpu / loaded / ready` with a "make client default" checkbox, the Generate page rendered every control and produced **110 KB in 3.0 s (TTFB 2023 ms)**, and the voices page previews each style ("Playing M1").
+
+**Open:** no ear test yet on the numbers/telephony cases — the round trip read `ext. 402` as "x for order 2" and mangled the German phone number, but it cannot separate synthesis error from ASR error; no cloning and no upstream maintenance by design; **style mixing** (weighted blend of two style tensors — the local analogue of Kokoro's blend, and the only "new voice from old ones" this engine allows) is untested and not shipped; `install.py` still lists the retired `dots` engine (pre-existing).
+
+
+### 2026-10-31 — Voxtral TTS integrated; direct transport + real voice cloning
+
+**Asked:** integrate Voxtral — an OpenRouter key was added, model `mistralai/voxtral-mini-tts-3-0` — and work out how its voice cloning could be supported. The link provided was Mistral's *July-2025 ASR* announcement; the TTS model is a later, separate release, so the research pass came first.
+
+**What Voxtral actually is now:** Voxtral TTS 3 (`voxtral-mini-tts-3-0`, Public Preview, released 2026-10-20, $13 per 1 M chars per Mistral's model page). It is **not** the ASR family (Mini 3B / Small 24B), and **not** the March-2026 open-weights 4B TTS — that one is deprecated, ships BF16 weights needing **≥16 GB VRAM** under vLLM-omni, and so cannot exist inside the 4–6 GB TTS budget on Windows. Cloud-only, therefore.
+
+**The transport surprise that made this cheap:** Mistral's own API returns `{audio_data: base64}` (and SSE deltas when streaming). **OpenRouter returns a raw bytestream** — `content-type: audio/pcm;rate=24000;channels=1`, s16le mono 24 kHz — which is nSpeech's PCM contract exactly. No base64 decode, no resampling, no new pipeline: the adapter streams `resp.body` and is otherwise a sibling of the existing cloud adapters. `OPENROUTER_BASE_URL` selects the EU in-region route (higher per-char price, Business plan required) — implemented, not exercised.
+
+**Voice cloning: OpenRouter cannot, the model can — and now nSpeech does.** OpenRouter's `POST /audio/speech` schema *does* carry `input_references` (one to three `input_audio` parts, optional transcripts). For this model the request is refused **before any provider call**: `404 "No endpoints supporting voice cloning found for this model"`, routing funnel `… failed_routing_step: "Filter by Reference Support"` (3 endpoints → 2 after regional surcharge → 0 after reference support). Identical for reference+transcript, reference-only, and reference+voice, so it is capability metadata, not a payload mistake. The metadata says so outright — `GET /api/v1/models/mistralai/voxtral-mini-tts-3-0/endpoints` returns three Mistral endpoints (`tag: mistral/zdr`), each with **`supports_voice_cloning: false`**, `supports_multiple_audio_references: false`, `supports_image_reference: false`, `pricing.prompt: 0.000013`. Those flags describe OpenRouter's Mistral endpoint, not Voxtral.
+
+**So the engine gained a second transport.** `MistralAdapter` speaks `api.mistral.ai` when `MISTRAL_API_KEY` exists and falls back to OpenRouter otherwise; `health()` reports `{transport, voice_cloning}` so the active route is visible. Direct is the full surface: `ref_audio` cloning, `expressiveness`, `phoneme_hints`; OpenRouter remains the no-key fallback.
+
+**Cloning is proven by pitch, not by a 200.** Two references of different register were synthesised, then re-synthesised as clones: Heidi (`voice_481`) 178 Hz → clone **176 Hz**; James (`voice_3150`) 100 Hz → clone **99 Hz**. Each clone tracks its own reference, so `ref_audio` really changes the speaker. Payload is `ref_audio` alone (bare base64 MP3 or WAV, **no transcript**, no `voice_id`). A `provider.options` passthrough of `ref_audio` on OpenRouter also answers 200 — unverifiable, therefore unused. BYOK is not a workaround: it swaps the credential, not the request builder, and adds a 5 % fee.
+
+**Two provider surprises found by probing, both of which would have shipped broken audio:**
+
+1. **`response_format: "pcm"` on the direct API is float32 at 24 kHz, not s16le** — 407 040 bytes where the WAV payload is 207 360 for the same speech, and 96.7 % of the odd 16-bit halves sit in the float32 sign+exponent band. OpenRouter's `pcm` *is* s16le 24 kHz, so the same field means different things per transport. The direct transport therefore requests `wav`, validates the RIFF header (PCM/mono/24000/16-bit) and forwards only the `data` chunk — the header is the proof.
+2. **`GET /v1/audio/voices` pages at 10 by default** — a naive call reports 10 of the 66 presets (`limit=100&offset=0` returns all 66, matching our catalogue exactly). So the static catalogue stays the source of truth and the API is consulted only for workspace voices.
+
+**Saved voices are gated:** `POST /v1/audio/voices` answers `403 "Custom voices require an active paid plan"` on this account. That settled the design — nSpeech stores the reference clip itself (`voices/mistral/<name>.wav|.mp3`, overridable via `NSPEECH_MISTRAL_VOICES_DIR`) and sends `ref_audio` per request: no paid plan, no `retention_notice` expiry (Mistral's saved voices default to 30 days), and the clip stays in our control. `cloneVoice`/`deleteVoice` manage the store; `previewVoice` renders an upload without storing it.
+
+**A reference clip is capped at 30 s — and the docs say otherwise.** The first real clone failed on every request with `400 code 3051 "Reference audio duration 52.47s exceeds the maximum allowed duration of 30.0s"`; the message is about the **reference**, not the generated audio, which is why it read as a phantom limit. Mistral's own doc says "a few seconds to a few minutes", so the live API won. Fixed in two places: `prepareReference()` decodes every upload (ffmpeg from stdin, any WAV/MP3 — the clip only stated its real length in samples, a 48 kHz WAV hiding behind a 52 s duration) and cuts anything over the cap at a quiet 20 ms window, targeting 29.5 s, with a 10 ms fade; and `_referenceBase64()` heals a clip **already** stored by rewriting it in place on first use, so a voice cloned before the guard existed starts working instead of failing forever. A clip inside the cap is never re-encoded — a WAV's header states its own duration, so the common path costs no decode.
+
+**Streaming:** `stream: true` returns `text/event-stream`; `speech.audio.delta` carries base64 fragments of **one** WAV container (a single `RIFF`, ~19.2 kB per delta) and `speech.audio.done` ends it. The adapter holds back only the header, validates it, then forwards audio progressively — so a 15 000-char render never materialises as an 88 MB base64 string.
+
+**The way forward, now built:** cloning lives in the direct transport, described above — reference clips stored by nSpeech, sent per request. Deliberately *not* Mistral's saved voices: they need a paid plan and carry a `retention_notice` (30 days default, 365 max), so a preset pointing at one would rot.
+
+**Other provider facts, all probed live:** `voice` is **mandatory** (a request without one is `400 "An explicit voice is required for this TTS provider."` — there is no provider default, so the adapter substitutes `voice_3150`); an unknown voice is a `404` whose message OpenRouter flattens to `"Provider returned 404"`; `speed` is accepted and **ignored** (the same sentence rendered 8.56 s / 7.12 s / 7.60 s at omitted / 0.7 / 1.5 — the spread is generation noise); `instructions` is accepted and ignored ("not available at launch"); renders are **not byte-stable** (53.76 s vs 53.60 s for identical input), so the render cache is the only reproducibility there is; 4× input → 4.28× duration, so long text is genuinely generated rather than repeated. **15 000 chars in one request works** (22.9 min of audio, 66 MB, 888 ms) and scaling is linear across 4 000 / 8 000 / 15 000, so `maxChars = 15000` is the verified size rather than a guess.
+
+**Built:** `server/cloud/mistral.js` (engine `mistral`, slug `mistral_voxtral_mini_tts_3`, aliases `voxtral` / `voxtral_mini_tts_3` / `mistral_voxtral`); a 66-voice static catalogue taken from OpenRouter's `voice` enum with Mistral's published names and languages (36 Voxtral-3 voices + 30 Voxtral-2 emotion slugs), each carrying `language` so a client can pick by language — German is exactly one preset voice, **Heidi `voice_481`**; `extra_body.emotion` (34 values) and `.pace` (5) written into the input as inline tags, with `400` on an unknown value because the provider drops unknown tags **silently**; `speed`/`instructions`/`language` logged as unsupported and never sent; dashboard pages `web/pages/mistral/{generate,voices}.html` (voices page = catalogue + preview + presets, no clone flow); `docs/providers/mistral.md`; API reference, spec and engine tables updated; `OPENROUTER_API_KEY` added to `.env.example`.
+
+**Voice validation deliberately does not reject on membership** for this engine: the catalogue is a static list of a provider enum that can grow, so an unlisted id is forwarded and degrades to the provider's own 404 rather than to a false rejection of a working voice.
+
+**Verified:** `node scripts/probe-voxtral-adapter.js` — **42 checks, all pass, zero spend**: registry/alias/default resolution; transport selection and health flags; request bodies for BOTH transports (wav+stream vs pcm, model-prefix stripping, `ref_audio` replacing `voice_id`, tag order, `expressiveness` validated 1.0–5.0, `phoneme_hints`); refusals (unknown emotion/pace, empty input, reference on OpenRouter, clone without a key, bad clone names, non-audio clips); the **WAV stream parser** (byte-at-a-time feeds, bulk passthrough, 16 kHz / stereo / 8-bit / non-RIFF all refused as 502); the **SSE reader** (reassembling one container split into 137-byte deltas, stopping at `speech.audio.done`, an `error` event → 502); the **clone store** (write, list, resolve, render via `ref_audio`, delete, preset refusal, preview writes nothing); error mapping on both transports; and `/v1/voices`, `/v1/models`, `/v1/admin/engines`.
+
+**Verified live** (paid, a few cents): `scripts/probe-voxtral-direct-live.js` (D1 catalogue, A1–A4 response encoding incl. the float32 finding, B1/B2 cloning, C1/C2 streaming, E1/E2 error bodies, D3 clone-identity by pitch, V1 saved-voice gating) and `scripts/probe-voxtral-live.js` (A–K OpenRouter measurements, **P** clone → list → render through `/v1/audio/speech` → delete, **Q** the multipart `clone`/`preview`/`delete` routes, **N** ear-test clips including a German clone).
+
+**Restart required:** adapter, registry, `/v1/models`, `/v1/voices`. Dashboard files are static.
+
+**Open:** the EU OpenRouter route is untested (Business plan); no ear test yet of German `voice_481` — or of a German clone — against F5-German, which decides whether Voxtral becomes a default for narration rather than a cheap alternative; per-sentence emotion tags are possible by writing them into `input` (nSpeech exposes one emotion/pace per request); `conversation_history` (contextual TTS) is unused by dialogue mode; realtime TTS (`voxtral-mini-tts-realtime-3-0`) is a WebSocket session nSpeech has no path for; `voices/mistral/` is gitignored via `voices/`, so a clone is not part of the repo — by design, it is per-machine state.
 
 ### 2026-10-31 — F5 language detection rebuilt; the "small classifier" measured and rejected
 
@@ -739,6 +853,8 @@ Proven live: `model: "minimax"` logged `defaults applied {engine: minimax}`, whi
 | `docs/providers/minimax.md` | Cloud — MiniMax |
 | `docs/providers/gemini.md` | Cloud — Gemini |
 | `docs/providers/xai.md` | Cloud — xAI |
+| `docs/providers/mistral.md` | Cloud — Voxtral TTS 3 (Mistral, via OpenRouter) |
+| `docs/providers/supertonic.md` | Local — Supertonic 3 (ONNX, CPU, archived) |
 
 Every engine in `server/engine/registry.json` and every provider in `server/cloud/registry.js` must have a doc here. When an engine is retired, its doc goes with it (`dots.md`, removed 2026-09-10).
 
@@ -776,4 +892,4 @@ Three submodules. Each is a separate repo this project only *consumes*:
 
 ---
 
-*Last updated: 2026-10-24*
+*Last updated: 2026-11-05*
