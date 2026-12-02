@@ -55,5 +55,15 @@
     "worker_module": "nspeech.worker_server",
     "gpu": false,
     "health_check_timeout_ms": 60000
+  },
+  "zonos3": {
+    "kind": "binary",
+    "gpu": true,
+    "health_path": "/v2/health",
+    "health_check_timeout_ms": 120000,
+    "maxChars": 800,
+    "unload_endpoint": false,
+    "chunk_strategy": "sentence",
+    "chunk_seams": "smooth"
   }
 }

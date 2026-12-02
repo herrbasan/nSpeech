@@ -11,6 +11,12 @@
  * chunk's extra_body. Adapters that support these fields (ElevenLabs) use
  * them for prosody continuity across chunk boundaries; others ignore them.
  *
+ * Pacing is the engine's job, not this module's. An engine with a time-based
+ * quota throttles inside generatePcmStream — MistralAdapter reserves each
+ * request's characters against its 12 000-chars-per-minute window — because
+ * only the adapter knows the budget it is spending. Chunks always go out
+ * back to back here.
+ *
  * PCM contract: s16le 24kHz mono — same as every engine. Silence padding is
  * zero-valued samples at 24000 Hz × 2 bytes.
  */
@@ -18,6 +24,7 @@ import { Readable } from 'node:stream';
 import { logger } from './logger.js';
 import { emit } from './events.js';
 import { alignPcm } from './stt.js';
+import { smoothSeams } from './chunk-seams.js';
 
 const log = logger.child('chunking');
 
@@ -90,13 +97,23 @@ export function overlapTextFor(chunkText, overlapParagraphs) {
  * whitespace) → comma/semicolon → hard cut. Each level only applies when the
  * previous one can't produce segments under the limit.
  *
+ * `sentenceOnly` (zonos3's registry `chunk_strategy: "sentence"`) stops at the
+ * sentence level: every sentence is a segment and nothing is ever comma-split
+ * or hard-cut. Engines whose prosody needs multi-sentence context but whose
+ * budget is a quality target, not a provider law — zonos3 chunks at 800 chars
+ * (paragraph scale, per the user's ear verdict 2026-11-16: sentence-scale
+ * chunks flattened the intonation) and this strategy only guarantees the split
+ * lands between sentences, never inside one.
+ *
  * @private
  */
-function collectSegments(text, maxChars) {
+function collectSegments(text, maxChars, sentenceOnly = false) {
   const paragraphs = text.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
   const segments = [];
   for (const para of paragraphs) {
-    if (para.length <= maxChars) {
+    if (sentenceOnly) {
+      segments.push(...para.split(/(?<=[.!?…])\s+/).filter(Boolean));
+    } else if (para.length <= maxChars) {
       segments.push(para);
     } else {
       segments.push(...splitSentences(para, maxChars));
@@ -133,8 +150,9 @@ export function splitIntoChunks(text, maxChars, opts = {}) {
     throw new Error(`splitIntoChunks: maxChars must be a finite number >= 1, got ${maxChars}`);
   }
   const overlapParagraphs = opts.overlapParagraphs ?? 0;
+  const sentenceOnly = opts.sentenceOnly ?? false;
 
-  const pending = collectSegments(text, maxChars);
+  const pending = collectSegments(text, maxChars, sentenceOnly);
   const chunks = [];
   let current = '';
   let prevChunk = ''; // last CLOSED chunk — the source of this chunk's overlap
@@ -154,8 +172,11 @@ export function splitIntoChunks(text, maxChars, opts = {}) {
     }
 
     // Accumulate segments into chunks. Join with a double newline to preserve
-    // paragraph structure for the engine.
-    const candidate = current ? current + JOIN + seg : seg;
+    // paragraph structure for the engine — except sentence strategy, whose
+    // segments are same-paragraph sentences and join with a space, matching the
+    // legacy splitSentences re-accumulation.
+    const joiner = sentenceOnly ? ' ' : JOIN;
+    const candidate = current ? current + joiner + seg : seg;
     if (candidate.length <= limit) {
       current = candidate;
       continue;
@@ -171,7 +192,16 @@ export function splitIntoChunks(text, maxChars, opts = {}) {
     }
 
     // current is empty and this segment alone does not fit the reduced budget
-    // — it was sized against the FULL maxChars. Re-split it.
+    // — it was sized against the FULL maxChars. Re-split it, unless the
+    // engine asked for whole sentences: a sentence is never comma-split or
+    // hard-cut. It stands as its own chunk over the (soft) budget — for a
+    // sentence-strategy engine the real limit is a token count far above any
+    // sentence, and the budget exists to keep requests SMALL, not legal.
+    if (sentenceOnly) {
+      chunks.push(seg);
+      prevChunk = seg;
+      continue;
+    }
     const pieces = splitSentences(seg, limit);
     if (pieces.some(p => p.length > limit)) {
       throw new Error(
@@ -469,8 +499,11 @@ function snapToZeroCrossing(pcm, byteOffset) {
  *         engine receives per call.
  */
 export function buildChunkRequests(text, maxChars, opts = {}) {
-  const overlapParagraphs = opts.overlapParagraphs ?? DEFAULT_OVERLAP_PARAGRAPHS;
-  const chunks = splitIntoChunks(text, maxChars, { overlapParagraphs });
+  const sentenceOnly = opts.sentenceOnly ?? false;
+  // At sentence scale an overlap prefix defeats the point (each request starts
+  // fresh by design) and its reserve would blow the soft budget — force none.
+  const overlapParagraphs = sentenceOnly ? 0 : (opts.overlapParagraphs ?? DEFAULT_OVERLAP_PARAGRAPHS);
+  const chunks = splitIntoChunks(text, maxChars, { overlapParagraphs, sentenceOnly });
 
   return chunks.map((chunk, i) => {
     const prev = chunks[i - 1];
@@ -486,7 +519,9 @@ export function buildChunkRequests(text, maxChars, opts = {}) {
     // Invariant: `text` is exactly what the engine receives. An over-limit
     // request must die in the planner — at the engine it costs the earlier
     // chunks of quota first (issue #3 burned three MiniMax HD renders).
-    if (chunkText.length > maxChars) {
+    // Sentence-strategy engines are exempt for a single over-budget sentence:
+    // their budget is a quality target (short requests), not a provider law.
+    if (chunkText.length > maxChars && !sentenceOnly) {
       throw new Error(
         `buildChunkRequests: chunk ${i} is ${chunkText.length} chars, over the ${maxChars}-char budget ` +
         `(${chunk.text.length} content + ${overlapText.length} overlap) — planner reserved too little`
@@ -545,7 +580,10 @@ export async function generateChunkedBatch({ text, engine, voiceName, speed, ins
   const overlapParagraphs = extraBody?.chunk_overlap ?? DEFAULT_OVERLAP_PARAGRAPHS;
 
   // Single source of truth: the same planner the manual capture mode uses
-  const requests = buildChunkRequests(text, maxChars, { overlapParagraphs });
+  const requests = buildChunkRequests(text, maxChars, {
+    overlapParagraphs,
+    sentenceOnly: engine.sentenceChunking === true,
+  });
   const totalChunks = requests.length;
 
   // ── Overall progress (model B: one bar + stage label) ──────────────────
@@ -730,7 +768,10 @@ export async function generateChunkedStream({ text, engine, voiceName, speed, in
   const silenceMs = extraBody?.chunk_silence_ms ?? DEFAULT_SILENCE_MS;
   const tailFadeMs = extraBody?.chunk_tail_fade_ms ?? DEFAULT_TAIL_FADE_MS;
 
-  const requests = buildChunkRequests(text, maxChars, { overlapParagraphs: 0 });
+  const requests = buildChunkRequests(text, maxChars, {
+    overlapParagraphs: 0,
+    sentenceOnly: engine.sentenceChunking === true,
+  });
   const totalChunks = requests.length;
 
   const silenceBytes = silenceMs > 0
@@ -775,6 +816,20 @@ export async function generateChunkedStream({ text, engine, voiceName, speed, in
 
       if (pcm.length === 0) {
         throw new Error(`Chunk ${i + 1}/${totalChunks} produced empty audio`);
+      }
+
+      // Engines whose output drifts within a request (zonos3) get their chunk
+      // seams smoothed: noisy pre-roll trimmed off the head, tail cleaned, and
+      // the within-chunk level ramp flattened so chunk ends meet chunk starts.
+      if (engine.smoothChunkSeams === true) {
+        const before = pcm.length;
+        pcm = smoothSeams(pcm);
+        if (pcm.length !== before) {
+          log.info('chunk seams smoothed', {
+            engine: engine.engineName ?? 'engine', chunk: i + 1,
+            trimmedMs: Math.round((before - pcm.length) / BYTES_PER_SAMPLE / SAMPLE_RATE * 1000),
+          });
+        }
       }
 
       pcm = applyFadeOut(pcm, tailFadeMs);

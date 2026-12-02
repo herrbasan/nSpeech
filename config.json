@@ -2,6 +2,25 @@
   "host": "127.0.0.1",
   "port": 8000,
   "default_engine": "kokoro",
+  "engines": {
+    "zonos3": {
+      "binary": "D:\\DEV\\zonos3-trial\\ZONOS3-Mini\\servers\\ggml\\build-cuda\\zonos3-server.exe",
+      "workdir": "D:\\DEV\\zonos3-trial\\ZONOS3-Mini\\servers\\ggml",
+      "model": "gguf\\backbone-ptq.gguf",
+      "voices_dir": "gguf\\voices",
+      "port": 1949,
+      "default_language": "de",
+      "args": [
+        "--max",
+        "6000"
+      ],
+      "reference_encoder": {
+        "cli": "D:\\DEV\\zonos3-trial\\ZONOS3-Mini\\servers\\ggml\\build-cuda\\zac-encoder-cli.exe",
+        "zac_encoder": "gguf/zac-encoder.gguf",
+        "ssl_teacher": "gguf/ssl-teacher.gguf"
+      }
+    }
+  },
   "voice_dir": "venv/{engine}/voices",
   "model_dir": "venv/{engine}/models",
   "log_level": "INFO",

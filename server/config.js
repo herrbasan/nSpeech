@@ -86,6 +86,26 @@ export const config = {
   voiceDir: configJson.voice_dir ?? 'venv/{engine}/voices',
   modelDir: configJson.model_dir ?? 'venv/{engine}/models',
 
+  // Binary engines — native processes instead of Python workers. Their launch
+  // spec lives here rather than in registry.json because the paths are
+  // per-machine and the build normally sits outside this repository
+  // (registry.json is committed and path-relative). The registry entry only
+  // declares `kind: "binary"` plus behaviour flags.
+  engines: Object.fromEntries(
+    Object.entries(configJson.engines ?? {}).map(([name, e]) => [name, {
+      binary: e.binary,
+      workdir: e.workdir ? resolve(PROJECT_ROOT, e.workdir) : PROJECT_ROOT,
+      model: e.model,
+      voicesDir: e.voices_dir,
+      port: e.port,
+      defaultLanguage: e.default_language ?? null,
+      args: e.args ?? [],
+      // Optional {cli, zac_encoder, ssl_teacher}: reference-codes encoder for
+      // clones (see Zonos3Process._encodeReferenceCodes). Absent = embedding mode.
+      referenceEncoder: e.reference_encoder ?? null,
+    }])
+  ),
+
   logLevel: (pick('NSPEECH_LOG_LEVEL', process.env, envFile) ?? configJson.log_level ?? 'INFO').toUpperCase(),
   logDir: pick('NSPEECH_LOG_DIR', process.env, envFile) ?? 'logs',
 

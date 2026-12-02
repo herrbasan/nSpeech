@@ -288,6 +288,17 @@ export async function refresh(engineName) {
 
   const run = (async () => {
     const voices = await _fetchVoices(engineName);
+    const existing = _memory.get(engineName);
+    // An engine that is not resident cannot report its own catalogue, so an
+    // empty result there means "could not ask", not "has none". Never let that
+    // transient emptiness overwrite a real list — it would hide every shipped
+    // voice until the TTL expired.
+    if (!voices.length && existing?.voices?.length) {
+      log.info('voice cache refresh skipped: engine not resident or catalog empty', {
+        engine: engineName, keeping: existing.voices.length,
+      });
+      return { voices: existing.voices };
+    }
     _store(engineName, voices);
     return { voices };
   })();
@@ -316,6 +327,16 @@ export async function refresh(engineName) {
  */
 export async function get(engineName) {
   _ensureLoaded();
+
+  // A binary engine reports its catalogue from the live process and keeps no
+  // disk state to scan, so a stale snapshot has nothing to correct it — and the
+  // snapshot is often taken before the process exists. Refresh inline whenever
+  // it is resident; the call is local HTTP and costs milliseconds.
+  const binaryEntry = getEntry(engineName);
+  if (binaryEntry?.kind === 'binary' && await _residentWorker(engineName)) {
+    return refresh(engineName);
+  }
+
   const entry = _memory.get(engineName);
 
   if (entry) {

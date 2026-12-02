@@ -14,6 +14,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 
 import { getEntry, listEngines, venvExists, PROJECT_ROOT } from './registry.js';
 import { WorkerProcess, WorkerError } from './worker.js';
+import { Zonos3Process } from './zonos3.js';
 import { resolveCloud, cloudEngineName } from '../cloud/registry.js';
 import { logger } from '../logger.js';
 import { emit } from '../events.js';
@@ -240,7 +241,9 @@ export class EngineManager {
     }
 
     // Spawn the worker
-    const worker = new WorkerProcess(engineName, entry, { srcDir: SRC_DIR, projectRoot: PROJECT_ROOT });
+    const worker = entry.kind === 'binary'
+      ? new Zonos3Process(engineName, entry, { srcDir: SRC_DIR, projectRoot: PROJECT_ROOT })
+      : new WorkerProcess(engineName, entry, { srcDir: SRC_DIR, projectRoot: PROJECT_ROOT });
     this.workers.set(engineName, worker);
 
     try {

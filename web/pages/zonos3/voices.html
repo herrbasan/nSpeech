@@ -1,0 +1,278 @@
+<div class="page-zonos3-voices">
+    <header style="margin-bottom: var(--nui-space-double)">
+        <h1>Zonos3 — Voices</h1>
+        <p class="lead">Clone a voice from reference audio. No transcript is needed — this engine conditions on the audio alone, unlike F5-TTS.</p>
+    </header>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Clone Voice</h3>
+
+        <nui-input-group>
+            <label for="z3-clone-file">Reference Audio (.wav, .mp3, .flac, .ogg, .m4a)</label>
+            <nui-input>
+                <input type="file" id="z3-clone-file" accept=".wav,.mp3,.flac,.ogg,.m4a">
+            </nui-input>
+            <p style="color: var(--color-shade6); font-size: 0.85em; margin-top: var(--nui-space-quarter);">One speaker, clean speech. Up to 60 s is used; anything longer is truncated by the engine.</p>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="z3-clone-name">Voice Name</label>
+            <nui-input>
+                <input type="text" id="z3-clone-name" placeholder="my_voice">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="z3-test-phrase">Test Phrase</label>
+            <nui-textarea auto-resize max-rows="4" min-rows="2">
+                <textarea id="z3-test-phrase">Dies ist eine Vorschau der geklonten Stimme. Es war der 3. November 2026, kurz nach sieben Uhr.</textarea>
+            </nui-textarea>
+        </nui-input-group>
+
+        <nui-button-container gap="medium">
+            <nui-button variant="primary" id="btn-preview">
+                <button type="button">Preview</button>
+            </nui-button>
+            <nui-button id="btn-save">
+                <button type="button">Save Voice</button>
+            </nui-button>
+        </nui-button-container>
+
+        <audio id="z3-preview-audio" controls style="width: 100%; margin-top: var(--nui-space); display: none;"></audio>
+        <div id="z3-status" style="margin-top: var(--nui-space);"></div>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Voices</h3>
+        <nui-tabs>
+            <nav>
+                <button>Cloned</button>
+                <button>Shipped</button>
+            </nav>
+            <section><div id="z3-cloned-list"><p style="color: var(--color-shade6)">Loading...</p></div></section>
+            <section hidden><div id="z3-shipped-list"><p style="color: var(--color-shade6)">Loading...</p></div></section>
+        </nui-tabs>
+        <p style="color: var(--color-shade6); font-size: 0.85em; margin-top: var(--nui-space);">
+            Shipped voices come from the engine (<code>GET /v2/speakers</code>) and are only listed while it is loaded.
+            Cloned voices are reference clips nSpeech stores and sends per request, so they survive engine restarts.
+        </p>
+    </nui-card>
+</div>
+
+<script type="nui/page">
+const ENGINE = 'zonos3';
+
+function init(element, params, nui) {
+    const fileInput = element.querySelector('#z3-clone-file');
+    const nameInput = element.querySelector('#z3-clone-name');
+    const testPhraseEl = element.querySelector('#z3-test-phrase');
+    const btnPreview = element.querySelector('#btn-preview');
+    const btnSave = element.querySelector('#btn-save');
+    const statusEl = element.querySelector('#z3-status');
+    const clonedListEl = element.querySelector('#z3-cloned-list');
+    const shippedListEl = element.querySelector('#z3-shipped-list');
+    const previewAudio = element.querySelector('#z3-preview-audio');
+
+    function autoResize(ta) {
+        ta.style.height = 'auto';
+        ta.style.height = ta.scrollHeight + 'px';
+    }
+    testPhraseEl.addEventListener('input', () => autoResize(testPhraseEl));
+    autoResize(testPhraseEl);
+
+    let mediaSource = null;
+    let abortController = null;
+
+    function buildRow(name, deletable, voiceId) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: var(--nui-space-half) 0; border-bottom: 1px solid var(--color-shade2);';
+        const label = document.createElement('span');
+        label.textContent = name;
+        row.appendChild(label);
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:var(--nui-space)';
+
+        const playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.textContent = 'Play';
+        playBtn.addEventListener('click', () => playVoice(voiceId));
+        actions.appendChild(playBtn);
+
+        if (deletable) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.textContent = 'Delete';
+            delBtn.addEventListener('click', async () => {
+                await fetch(`/v1/voices/${encodeURIComponent(name)}?engine=${ENGINE}`, { method: 'DELETE' });
+                loadVoices();
+            });
+            actions.appendChild(delBtn);
+        }
+
+        row.appendChild(actions);
+        return row;
+    }
+
+    function loadVoices() {
+        fetch(`/v1/voices?engine=${ENGINE}`)
+            .then(r => r.json())
+            .then(d => {
+                const voices = d.voices || [];
+                const cloned = voices.filter(v => v.voice_type === 'cloned');
+                const native = voices.filter(v => v.voice_type !== 'cloned');
+
+                if (cloned.length === 0) {
+                    clonedListEl.innerHTML = '<p style="color: var(--color-shade6)">No cloned voices yet.</p>';
+                } else {
+                    clonedListEl.innerHTML = '';
+                    cloned.forEach(v => clonedListEl.appendChild(buildRow(v.name, true, v.name)));
+                }
+
+                if (native.length === 0) {
+                    shippedListEl.innerHTML = '<p style="color: var(--color-shade6)">No shipped voices listed — the engine reports them once it is loaded.</p>';
+                } else {
+                    shippedListEl.innerHTML = '';
+                    native.forEach(v => shippedListEl.appendChild(buildRow(v.name, false, v.voice_id)));
+                }
+            })
+            .catch(() => {
+                clonedListEl.innerHTML = '<p style="color: var(--color-danger)">Failed to load voices.</p>';
+            });
+    }
+
+    // Audition an existing voice through the normal speech path.
+    function playVoice(voiceId) {
+        if (abortController) abortController.abort();
+        abortController = new AbortController();
+        previewAudio.style.display = 'none';
+        statusEl.innerHTML = '<nui-progress type="busy"></nui-progress> Rendering…';
+
+        fetch('/v1/audio/speech', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            signal: abortController.signal,
+            body: JSON.stringify({
+                model: ENGINE,
+                input: testPhraseEl.value.trim() || 'Hallo.',
+                voice: voiceId,
+                response_format: 'mp3',
+                extra_body: { language: 'de' },
+            }),
+        })
+            .then(async (res) => {
+                if (!res.ok) throw new Error((await res.text()).slice(0, 300));
+                return res.blob();
+            })
+            .then((blob) => {
+                previewAudio.src = URL.createObjectURL(blob);
+                previewAudio.style.display = 'block';
+                previewAudio.play().catch(() => {});
+                statusEl.innerHTML = 'Playing ' + voiceId + '.';
+            })
+            .catch((err) => {
+                if (err.name === 'AbortError') { statusEl.innerHTML = 'Stopped.'; }
+                else { statusEl.innerHTML = `<nui-badge variant="danger">${err.message}</nui-badge>`; }
+            });
+    }
+
+    function stopPreview() {
+        if (abortController) { abortController.abort(); abortController = null; }
+        previewAudio.pause();
+        if (mediaSource?.readyState === 'open') try { mediaSource.endOfStream(); } catch (_) {}
+        mediaSource = null;
+    }
+
+    btnPreview.querySelector('button').addEventListener('click', () => {
+        const file = fileInput.files?.[0];
+        if (!file) { statusEl.innerHTML = '<nui-badge variant="danger">Select a reference clip first.</nui-badge>'; return; }
+        stopPreview();
+
+        abortController = new AbortController();
+        statusEl.innerHTML = '<nui-progress type="busy"></nui-progress> Previewing…';
+
+        const formData = new FormData();
+        formData.append('audio', file);
+        formData.append('test_phrase', testPhraseEl.value || 'Hallo.');
+
+        previewAudio.style.display = 'block';
+        mediaSource = new MediaSource();
+        previewAudio.src = URL.createObjectURL(mediaSource);
+
+        let firstChunk = false;
+        const startTime = performance.now();
+
+        mediaSource.addEventListener('sourceopen', async () => {
+            const sourceBuffer = mediaSource.addSourceBuffer('audio/mpeg');
+            try {
+                const res = await fetch(`/v1/voices/preview?engine=${ENGINE}`, { method: 'POST', body: formData, signal: abortController.signal });
+                if (!res.ok) {
+                    const rawText = await res.text();
+                    let msg = rawText.slice(0, 500);
+                    try {
+                        const parsed = JSON.parse(rawText);
+                        msg = parsed.detail || parsed.error?.message || msg;
+                    } catch (_) { /* not JSON, keep raw text */ }
+                    statusEl.innerHTML = `<nui-badge variant="danger">${msg}</nui-badge>`;
+                    return;
+                }
+                const reader = res.body.getReader();
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    if (!firstChunk && value?.length) {
+                        firstChunk = true;
+                        statusEl.innerHTML = `TTFB: ${(performance.now() - startTime).toFixed(0)}ms`;
+                    }
+                    await new Promise((res2, rej) => {
+                        sourceBuffer.appendBuffer(value);
+                        sourceBuffer.onupdateend = res2;
+                        sourceBuffer.onerror = rej;
+                    });
+                    if (previewAudio.paused && sourceBuffer.buffered.length > 0) {
+                        previewAudio.play().catch(() => {});
+                    }
+                }
+                if (mediaSource.readyState === 'open') mediaSource.endOfStream();
+                statusEl.innerHTML = `Done (${(performance.now() - startTime).toFixed(0)}ms)`;
+            } catch (e) {
+                if (e.name === 'AbortError') { statusEl.innerHTML = 'Stopped.'; }
+                else { statusEl.innerHTML = `<nui-badge variant="danger">Error: ${e}</nui-badge>`; }
+            }
+        }, { once: true });
+    });
+
+    btnSave.addEventListener('nui-click', async () => {
+        const file = fileInput.files?.[0];
+        if (!file) { statusEl.innerHTML = '<nui-badge variant="danger">Select a reference clip first.</nui-badge>'; return; }
+        const name = nameInput.value.trim();
+        if (!name) { statusEl.innerHTML = '<nui-badge variant="danger">Provide a name for the voice.</nui-badge>'; return; }
+
+        statusEl.innerHTML = '<nui-progress type="busy"></nui-progress> Saving…';
+
+        const formData = new FormData();
+        formData.append('audio', file);
+        formData.append('name', name);
+
+        try {
+            const res = await fetch(`/v1/voices/clone?engine=${ENGINE}`, { method: 'POST', body: formData });
+            const result = await res.json();
+            if (res.ok) {
+                statusEl.innerHTML = `<nui-badge variant="success">Voice "${name}" saved (${result.clone_time_ms}ms).</nui-badge>`;
+                nameInput.value = '';
+                fileInput.value = '';
+                loadVoices();
+            } else {
+                statusEl.innerHTML = `<nui-badge variant="danger">${result.detail || result.error?.message || 'Save failed'}</nui-badge>`;
+            }
+        } catch (e) {
+            statusEl.innerHTML = `<nui-badge variant="danger">Error: ${e}</nui-badge>`;
+        }
+    });
+
+    loadVoices();
+
+    element.show = () => loadVoices();
+    element.hide = () => stopPreview();
+}
+</script>

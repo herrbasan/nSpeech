@@ -34,6 +34,7 @@ const ENGINES = {
     'f5tts-german': { label: 'F5-TTS German', icon: 'headphones' },
     vibevoice: { label: 'VibeVoice', icon: 'headphones' },
     supertonic: { label: 'Supertonic', icon: 'headphones' },
+    zonos3: { label: 'Zonos3', icon: 'headphones' },
     minimax: { label: 'MiniMax', icon: 'cloud' },
     elevenlabs: { label: 'ElevenLabs', icon: 'cloud' },
     xai: { label: 'xAI / Grok', icon: 'cloud' },
@@ -142,14 +143,23 @@ function syncEngineSwitcher(activeEngine) {
     // Avoid loops when the change came from the switcher itself.
     if (typeof switcher.getValue === 'function' && switcher.getValue() === activeEngine) return;
     if (typeof switcher.setValue === 'function') {
-        // setValue() dispatches a 'nui-change' event (via syncState), which
-        // the handler below treats as a user switch. Suppress that during
-        // programmatic sync — otherwise every page load re-triggers a switch
-        // to the already-current engine, cold-starting it and firing a
-        // spurious "engine switch failed" on slow loads.
+        // nui-select's setValue() THROWS on a value with no matching option
+        // (fail-loud by design), and this sync can run before
+        // populateEngineSwitcher() has loaded the engine list — an empty
+        // select turned every early sync into a thrown RangeError that
+        // stranded `syncingEngineSwitcher` at true and silently killed every
+        // later user switch (observed 2026-11-17: dropdown moves, no request).
+        // Skip unknown values (the post-populate initNav syncs the selection
+        // once options exist) and never let the guard outlive the call.
+        const known = typeof switcher.getItems === 'function'
+            && switcher.getItems().some(it => it.value === activeEngine);
+        if (!known) return;
         syncingEngineSwitcher = true;
-        switcher.setValue(activeEngine);
-        syncingEngineSwitcher = false;
+        try {
+            switcher.setValue(activeEngine);
+        } finally {
+            syncingEngineSwitcher = false;
+        }
     }
 }
 

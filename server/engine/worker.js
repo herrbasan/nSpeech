@@ -742,7 +742,7 @@ export class WorkerProcess {
     log.info(`stopping worker: ${this.engineName}`, { engine: this.engineName });
 
     // ── Step 1: tell Python to free VRAM ──────────────────────────────────
-    if (this.baseUrl) {
+    if (this.baseUrl && this.entry.unload_endpoint !== false) {
       try {
         const resp = await fetch(`${this.baseUrl}/admin/unload`, {
           method: 'POST',
