@@ -40,6 +40,7 @@ const { registerVoiceRoutes } = await import('../server/api/voices.js');
 const { resolveCloud, listCloudEngines, cloudEngineName } = await import('../server/cloud/registry.js');
 const {
   MistralAdapter, buildRequestBody, createWavStreamParser, pcmFromWavSse, sniffAudio, prepareReference,
+  windowWaitMs,
 } = await import('../server/cloud/mistral.js');
 const { shouldChunk, maxCharsFor } = await import('../server/chunking.js');
 const { assertVoiceValid } = await import('../server/voice-validation.js');
@@ -352,12 +353,58 @@ check('unsupported fields stay out of both bodies', () => {
 
 // ── Limits ─────────────────────────────────────────────────────────────────
 
-check('maxChars is the verified 15 000 and the chunk gate agrees', () => {
+check('maxChars is transport-aware: direct 11 000 under the 12 000/min window, OpenRouter 15 000', () => {
   const adapter = resolveCloud('mistral').adapter;
-  eq(adapter.maxChars, 15000, 'maxChars');
-  eq(maxCharsFor(adapter, PROVIDER_MODEL), 15000, 'maxCharsFor');
-  eq(shouldChunk('a'.repeat(15000), adapter, PROVIDER_MODEL), false, '15000 not chunked');
-  eq(shouldChunk('a'.repeat(15001), adapter, PROVIDER_MODEL), true, '15001 chunked');
+
+  // OpenRouter: the largest single request verified end to end (2026-10-31).
+  eq(adapter.maxChars, 15000, 'openrouter maxChars');
+  eq(maxCharsFor(adapter, PROVIDER_MODEL), 15000, 'openrouter maxCharsFor');
+  eq(shouldChunk('a'.repeat(15000), adapter, PROVIDER_MODEL), false, '15 000 not chunked');
+  eq(shouldChunk('a'.repeat(15001), adapter, PROVIDER_MODEL), true, '15 001 chunked');
+
+  // Direct: Mistral refuses 12 000+ chars outright (measured 2026-11-08), so the
+  // budget sits under it — a 12 488-char request used to go out unchunked.
+  process.env.MISTRAL_API_KEY = 'probe-mistral-key';
+  try {
+    const direct = resolveCloud('mistral').adapter;
+    eq(direct.maxChars, 11000, 'direct maxChars');
+    eq(maxCharsFor(direct, PROVIDER_MODEL), 11000, 'direct maxCharsFor');
+    eq(shouldChunk('a'.repeat(11000), direct, PROVIDER_MODEL), false, '11 000 not chunked');
+    eq(shouldChunk('a'.repeat(11001), direct, PROVIDER_MODEL), true, '11 001 chunked');
+    eq(shouldChunk('a'.repeat(12488), direct, PROVIDER_MODEL), true, 'the reported 12 488-char request is chunked');
+  } finally {
+    delete process.env.MISTRAL_API_KEY;
+  }
+});
+
+check('windowWaitMs frees the window oldest-first', () => {
+  const LIMIT = 12000;
+  const now = 1_000_000;
+  // 11 000 chars submitted 19 s ago (the measured direct render time).
+  const spent = [{ at: now - 19000, chars: 11000 }];
+
+  // The measured failure: 1 500 chars right after → 1 000 remaining → wait.
+  const soon = windowWaitMs(spent, 1500, LIMIT, now);
+  eq(soon.waitMs, 41000, 'waits out the 11 000-char entry (60 000 − 19 000)');
+  eq(soon.live.length, 1, 'entry stays live');
+
+  // Once it has aged out, the same request is admitted immediately.
+  eq(windowWaitMs(spent, 1500, LIMIT, now + 41000).waitMs, 0, 'admitted after the window slides');
+  eq(windowWaitMs(spent, 1500, LIMIT, now + 41000).live.length, 0, 'expired entry dropped');
+
+  // Two entries: the wait ends when enough has aged out, not when all has.
+  const two = [{ at: now - 50000, chars: 8000 }, { at: now - 10000, chars: 3000 }];
+  eq(windowWaitMs(two, 4000, LIMIT, now).waitMs, 10000, 'frees the 8 000 entry at its own expiry');
+});
+
+check('windowWaitMs refuses a request larger than a whole window', () => {
+  let threw = null;
+  try {
+    windowWaitMs([], 12000, 12000 - 1, 1_000_000);
+  } catch (err) {
+    threw = err.message;
+  }
+  ok(threw && /no amount of pacing admits this request/.test(threw), `expected a throw, got ${threw}`);
 });
 
 // ── WAV stream parser ──────────────────────────────────────────────────────
@@ -432,6 +479,45 @@ function Readable_from(iterable) {
 }
 
 // ── Catalogue ──────────────────────────────────────────────────────────────
+
+await checkAsync('_reserveChars refuses a request no window could ever admit, as a typed 400', async () => {
+  process.env.MISTRAL_API_KEY = 'probe-mistral-key';
+  try {
+    const adapter = new MistralAdapter();
+    let err = null;
+    try {
+      await adapter._reserveChars(12001);
+    } catch (e) {
+      err = e;
+    }
+    ok(err, 'expected a throw');
+    eq(err.status, 400, 'status');
+    eq(err.code, 'invalid_request_error', 'code');
+    ok(/chunking/.test(err.message), `message points at chunking: ${err.message}`);
+    eq(adapter._charWindow.length, 0, 'nothing reserved by a refused request');
+  } finally {
+    delete process.env.MISTRAL_API_KEY;
+  }
+});
+
+await checkAsync('_reserveChars spends the window and drops expired entries', async () => {
+  process.env.MISTRAL_API_KEY = 'probe-mistral-key';
+  try {
+    const adapter = new MistralAdapter();
+
+    // An entry older than the window no longer counts.
+    adapter._charWindow = [{ at: Date.now() - 61000, chars: 12000 }];
+    await adapter._reserveChars(1000);
+    eq(adapter._charWindow.length, 1, 'expired entry dropped, new one recorded');
+    eq(adapter._charWindow[0].chars, 1000, 'reserved chars');
+
+    // Room remains for a second request inside the same minute.
+    await adapter._reserveChars(10000);
+    eq(adapter._charWindow.reduce((n, e) => n + e.chars, 0), 11000, 'window spent to 11 000');
+  } finally {
+    delete process.env.MISTRAL_API_KEY;
+  }
+});
 
 await checkAsync('catalogue is complete, unique and stamped with the engine', async () => {
   const { voices } = await new MistralAdapter().listVoices();

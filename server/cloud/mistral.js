@@ -34,6 +34,21 @@
  *     but with a default page size of 10 — so the static catalogue stays the
  *     source of truth and the API is only consulted for workspace voices.
  *
+ * RATE LIMIT — the direct transport's real ceiling (measured 2026-11-08):
+ *   Mistral publishes **no** input-length limit for speech generation, but the
+ *   workspace enforces a rolling 60-second window of **12 000 input
+ *   characters**, checked and reserved before the request is accepted:
+ *
+ *     x-ratelimit-limit-input-characters-minute: 12000
+ *     x-ratelimit-remaining-input-characters-minute: <12000 - spent>
+ *
+ *   A 12 000-char request is refused with `429 rate_limited` (code 1300) with
+ *   11 999 remaining; a 500- then 4 000-char pair leaves 7 500. Successful
+ *   requests spend the window too, so this is a budget, not just a burst guard:
+ *   11 000 chars renders in 19 s (~578 chars/s of wall time), and a 1 500-char
+ *   request 19 s later is refused with 1 000 remaining. Chunking therefore has
+ *   to *pace* itself, not merely split — see `_reserveChars`.
+ *
  * OpenRouter transport (verified 2026-10-31, scripts/probe-voxtral-live.js):
  * raw s16le 24 kHz bytestream via `content-type: audio/pcm;rate=24000;channels=1`.
  *
@@ -67,6 +82,83 @@ const REF_MIN_SECONDS = 1;
 
 const DIRECT_BASE = 'https://api.mistral.ai/v1';
 const DEFAULT_OPENROUTER_BASE = 'https://openrouter.ai/api/v1';
+
+/**
+ * Direct transport: 12 000 input characters per rolling minute, measured from
+ * `x-ratelimit-limit-input-characters-minute` (2026-11-08). The figure is a
+ * workspace setting; if the account is upgraded, the 429 names the new value.
+ */
+const DIRECT_CHARS_PER_MINUTE = 12000;
+const DIRECT_WINDOW_MS = 60000;
+
+/**
+ * Per-request budget on the direct transport. 1 000 chars under the window:
+ * it covers the delivery tags `tagText` adds to `input` (the billed field, not
+ * the text the chunker measured), and a concurrent request already in flight.
+ */
+const DIRECT_MAX_CHARS = 11000;
+
+/** Largest single request verified end to end on OpenRouter (2026-10-31). */
+const OPENROUTER_MAX_CHARS = 15000;
+
+/**
+ * How long to wait before submitting `pending` characters, given what the
+ * rolling window has already spent.
+ *
+ * Pure arithmetic, so the pacing rule is probed without a network call. The
+ * window is freed oldest-first: the wait ends the moment enough of it has aged
+ * out to admit the request.
+ *
+ * @param {{at: number, chars: number}[]} entries — spend history, oldest first
+ * @param {number} pending — characters about to be submitted
+ * @param {number} limit — characters allowed per window
+ * @param {number} now
+ * @returns {{waitMs: number, live: {at: number, chars: number}[]}}
+ */
+export function windowWaitMs(entries, pending, limit, now) {
+  if (pending > limit) {
+    // Waiting cannot fix this — the request is bigger than a whole window, so
+    // the chunker asked for something the engine can never accept.
+    throw new Error(
+      `windowWaitMs: ${pending} characters exceed the ${limit}-char window — ` +
+      'no amount of pacing admits this request'
+    );
+  }
+  const live = entries.filter(e => now - e.at < DIRECT_WINDOW_MS);
+  const used = live.reduce((n, e) => n + e.chars, 0);
+  if (used + pending <= limit) return { waitMs: 0, live };
+
+  let freed = 0;
+  for (const entry of live) {
+    freed += entry.chars;
+    if (used - freed + pending <= limit) {
+      return { waitMs: Math.max(0, entry.at + DIRECT_WINDOW_MS - now), live };
+    }
+  }
+  // Unreachable: `pending <= limit` was checked, and the loop's last iteration
+  // frees the entire window. Asserted so a future filter change fails here
+  // instead of spinning.
+  throw new Error('windowWaitMs: invariant violated — a request under the limit must fit an empty window');
+}
+
+/** Promise that resolves after `ms`, rejecting early when `signal` aborts. */
+function sleep(ms, signal) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (signal?.aborted) {
+      rejectPromise(signal.reason ?? new Error('request aborted'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      rejectPromise(signal?.reason ?? new Error('request aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolvePromise();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 const DEFAULT_MODEL = 'mistralai/voxtral-mini-tts-3-0';
 const DEFAULT_VOICE = 'voice_3150';
@@ -465,11 +557,16 @@ export async function* pcmFromWavSse(webStream) {
 
 export class MistralAdapter {
   /**
-   * Per-request char limit. Not a provider text cap — Mistral interleaves long
-   * text server-side — but the largest request verified end to end (15 000
-   * chars → 22.9 min of audio in one response, 2026-10-31).
+   * Per-request char limit, used by the chunk gate and the planner.
+   *
+   * Transport-aware because the two transports have different ceilings and only
+   * one of them was ever measured. Direct is the rolling **12 000 chars/minute**
+   * window (`DIRECT_MAX_CHARS` keeps a margin under it); OpenRouter is the
+   * 15 000-char request verified end to end on 2026-10-31.
    */
-  get maxChars() { return 15000; }
+  get maxChars() {
+    return this.transport() === 'direct' ? DIRECT_MAX_CHARS : OPENROUTER_MAX_CHARS;
+  }
 
   constructor() {
     this._mistralKey = null;
@@ -479,6 +576,8 @@ export class MistralAdapter {
     this._workspaceVoicesAt = 0;
     /** path:mtime:size → base64 reference, so a clone is decoded once. */
     this._referenceCache = new Map();
+    /** {@link windowWaitMs} history for the direct transport's char budget. */
+    this._charWindow = [];
   }
 
   /** 'direct' when a Mistral key exists, else 'openrouter'. */
@@ -572,8 +671,54 @@ export class MistralAdapter {
       : this._openRouterStream(body, signal);
   }
 
+  /**
+   * Spend `len` characters of the direct transport's per-minute budget, waiting
+   * when the window is full.
+   *
+   * This is what makes chunking actually work on this engine. The window is
+   * spent by *accepted* requests, and a chunk renders far faster than the
+   * window refills (11 000 chars → 19 s, against 12 000/minute), so submitting
+   * chunks back to back guarantees the second one a 429 — after the first has
+   * been paid for. Measured 2026-11-08: 11 000 then 1 500 → 429 with 1 000 left.
+   *
+   * Reserving rather than reacting to a 429 means a long document never fails
+   * mid-render; the only cost is that a later chunk's first byte is delayed.
+   *
+   * @param {number} len — characters about to be submitted (`body.input.length`)
+   * @param {AbortSignal} [signal]
+   */
+  async _reserveChars(len, signal) {
+    if (len > DIRECT_CHARS_PER_MINUTE) {
+      // Reachable only from a caller that skipped the chunk gate (a preview
+      // text, say). Failing here names the reason instead of surfacing
+      // windowWaitMs' invariant as a 500, or sleeping for a request that can
+      // never be admitted.
+      throw new WorkerError(400, 'invalid_request_error',
+        `Voxtral's direct API accepts under ${DIRECT_CHARS_PER_MINUTE} characters per request ` +
+        `(got ${len}) — longer text has to go through chunking.`);
+    }
+    for (;;) {
+      const now = Date.now();
+      const { waitMs, live } = windowWaitMs(this._charWindow, len, DIRECT_CHARS_PER_MINUTE, now);
+      this._charWindow = live;
+      if (waitMs === 0) {
+        this._charWindow.push({ at: now, chars: len });
+        return;
+      }
+      log.info('Voxtral rate window full — pacing the next chunk', {
+        pendingChars: len,
+        windowChars: live.reduce((n, e) => n + e.chars, 0),
+        limit: DIRECT_CHARS_PER_MINUTE,
+        waitMs,
+      });
+      await sleep(waitMs, signal);
+    }
+  }
+
   /** Mistral direct: SSE of one WAV container, header stripped, audio streamed. */
   async _directStream(body, signal) {
+    await this._reserveChars(body.input.length, signal);
+
     const resp = await fetch(`${DIRECT_BASE}/audio/speech`, {
       method: 'POST',
       headers: {

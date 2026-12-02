@@ -222,25 +222,51 @@ preset ids are refused with `400` — they are provider-owned).
 
 | Limit | Value | Source |
 |---|---|---|
-| Input length | **15 000 chars verified in one request** (22.9 min of audio) | nSpeech measurement, 2026-10-31 |
+| Input length, direct | **Under 12 000 chars in one request.** A rolling 60-second window of **12 000 input characters**, reserved up front: 12 000 chars answers `429 rate_limited` (code `1300`) with `remaining: 11999` | Live probe, 2026-11-08 (`scripts/probe-mistral-size-limit.js`) |
+| Input length, OpenRouter | **15 000 chars verified in one request** (22.9 min of audio) | nSpeech measurement, 2026-10-31 |
 | OpenRouter metadata says | `context_length: 4096`, `max_completion_tokens: 3276` | `GET /api/v1/models/mistralai/voxtral-mini-tts-3-0/endpoints` |
 | Documented text cap | None — the model makes ~2 min of audio natively and the API "handles arbitrarily long generations with smart interleaving" | Mistral blog |
+| Documented rate limit | Only that quotas are per workspace; the speech-generation limits table lists no text length at all | Mistral docs, `studio/audio/specs-and-limits/limits` |
 | Reference clip | MP3/WAV, **≤ 30 s** — longer clips answer `400` code `3051`. nSpeech trims to 29.5 s at a silence and accepts 1 KB–25 MB uploads | Live probe (docs say "a few minutes") |
-| Rate limits | Per account/workspace; `429` with retry-after | Mistral / OpenRouter docs |
 
 `context_length: 4096` is **not** an input cap: 4 000 chars render 382 s and 15 000
-chars render 1 372 s — linear at ~125 wpm, so nothing is truncated. nSpeech sets
-`maxChars = 15000`, the largest request verified end to end.
+chars render 1 372 s — linear at ~125 wpm, so nothing is truncated. On OpenRouter
+nSpeech therefore still sets `maxChars = 15000`, the largest request verified end
+to end.
+
+On the direct transport the ceiling is the character window, and it is a **budget,
+not a burst guard** — accepted requests spend it:
+
+| Observation | Result |
+|---|---|
+| 500 chars, then 4 000 | both `200`; the 4 000 reports `remaining: 7500` (12 000 − 4 500) |
+| 8 000 chars in that state | `429`, `remaining: 7500` — refused for being larger than the remainder |
+| 12 000 chars from a fresh window | `429`, `remaining: 11999` |
+| 11 000 chars, then 1 500 nineteen seconds later | first `200` (19 s), second `429` with `remaining: 1000` |
+
+So a single request is capped at 11 999 chars, and consecutive requests share one
+window. nSpeech sets `maxChars = 11000` on this transport and paces chunks through
+`_reserveChars()`: each request reserves its characters, and one that does not fit
+sleeps until enough of the window has aged out. Measured end to end on the 12 488-char
+shape that failed on 2026-11-08: two chunks, 779 s of audio, 71 s wall — of which
+~49 s was the deliberate wait before chunk 2.
+
+One consequence worth knowing: the window is spent by *accepted* requests, and a
+chunk renders far faster than the window refills (11 000 chars in 19 s against a
+12 000/minute allowance). Anything larger than one window therefore finishes no
+sooner than the window allows — 24 000 chars cannot arrive in under two minutes,
+chunked or not. Pacing converts that into latency instead of a `429` after the
+earlier chunks have been paid for.
 
 ---
 
-## 10. Measurements (nSpeech, 2026-10-31)
+## 10. Measurements (nSpeech, 2026-10-31; rate limits and speed 2026-11-08)
 
 | Property | Direct | OpenRouter |
 |---|---|---|
 | Response encoding | SSE of one WAV container, 24 kHz s16le | raw `audio/pcm;rate=24000;channels=1` |
 | `pcm` format | **float32, 24 kHz** | s16le, 24 kHz |
-| Generation speed | ~90× real time (15 000 chars → 22.9 min of audio, streamed in ~1 s) | ~100–1700× in the measured range |
+| Generation speed | ~30–70× real time; TTFB ~0.4 s. 11 000 chars → 1 272 s of audio in 19 s | ~100–1700× in the measured range |
 | Voice omitted | `400 "Either ref_audio or voice must be provided."` | `400 "An explicit voice is required for this TTS provider."` |
 | Unknown voice | `404 {"type":"invalid_voice","code":"1902","message":"Voice 'voice_9999' not found."}` | `404 {"message":"Provider returned 404"}` — reason flattened |
 | `speed` | accepted, ignored | 7.12 / 7.60 / 8.56 s at 0.7 / 1.5 / omitted — ignored |
