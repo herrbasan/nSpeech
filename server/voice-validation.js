@@ -59,6 +59,25 @@ const STRUCTURAL = {
   },
 };
 
+/**
+ * Opaque provider-issued ids that no listing can be checked against: a custom
+ * voice is created out of band and its id carries no structure worth validating.
+ * They bypass membership and rely on the adapter's own 404 mapping, which names
+ * the voice (Gemini: "The voice was not found or the caller does not have
+ * permission to access it." → `voice_not_found`).
+ */
+const OPAQUE_IDS = {
+  // Voice replication: `voice_...` (stateful) and `voicekey_...` (stateless).
+  gemini: /^(voice|voicekey)_[A-Za-z0-9_-]+$/,
+};
+
+/**
+ * Engines whose catalogued ids are matched case-insensitively. Gemini's Extended
+ * Voice Library returns lowercase ids (`achernar`) for the same prebuilt voices
+ * the studio list capitalises (`Achernar`); both synthesise (verified 2026-11-08).
+ */
+const CASE_INSENSITIVE = new Set(['gemini']);
+
 /** `voice: 'default'` / omitted is the documented engine-default sentinel. */
 function isSentinel(voiceName) {
   return voiceName == null || voiceName === '' || voiceName === 'default';
@@ -81,6 +100,9 @@ export async function assertVoiceValid({ engineName, voiceName }) {
       `Voice ${JSON.stringify(voiceName)} is not a valid ${engineName} voice: expected ${shape.describe}.`);
   }
 
+  const opaque = OPAQUE_IDS[engineName];
+  if (opaque?.test(voiceName)) return;
+
   if (!CATALOG_AUTHORITATIVE.has(engineName)) return;
 
   let voices = await _catalog(engineName);
@@ -89,13 +111,13 @@ export async function assertVoiceValid({ engineName, voiceName }) {
     return;
   }
 
-  if (_has(voices, voiceName)) return;
+  if (_has(voices, voiceName, engineName)) return;
 
   // One authoritative re-read before rejecting: a voice cloned seconds ago is
   // already refreshed by the mutation hook, but a listing that landed before
   // warm-up can still be behind. Nothing here spawns a worker.
   voices = await voiceCache.invalidate(engineName).then(r => r.voices ?? []).catch(() => voices);
-  if (!voices.length || _has(voices, voiceName)) return;
+  if (!voices.length || (_has(voices, voiceName, engineName))) return;
 
   const ids = voices.map(v => v.voice_id ?? v.name).filter(Boolean);
   const shown = ids.slice(0, 25).join(', ') + (ids.length > 25 ? `, … (${ids.length} total)` : '');
@@ -116,6 +138,9 @@ async function _catalog(engineName) {
   }
 }
 
-function _has(voices, voiceName) {
-  return voices.some(v => (v.voice_id ?? v.name) === voiceName);
+function _has(voices, voiceName, engineName) {
+  const eq = CASE_INSENSITIVE.has(engineName)
+    ? (a, b) => a.toLowerCase() === b.toLowerCase()
+    : (a, b) => a === b;
+  return voices.some(v => eq(v.voice_id ?? v.name, voiceName));
 }

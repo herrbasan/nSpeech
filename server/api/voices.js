@@ -112,6 +112,11 @@ export function registerVoiceRoutes(app) {
 
       const result = await engine.cloneVoice({
         audio: data.audio,
+        // Voice replication (Gemini) needs a second, consenting recording. Engines
+        // that do not take one ignore the field; Gemini refuses without it.
+        consent_audio: data.consent_audio,
+        store: data.store,
+        description: data.description,
         voice_name: data.name || data.voice_name || `clone_${Date.now()}`,
         prompt_text: data.prompt_text,
         model: data.model,
@@ -210,6 +215,131 @@ export function registerVoiceRoutes(app) {
   };
 
   app.post('/v1/voices/mix', mixVoicesHandler);
+
+  // ── POST /v1/voices/design ────────────────────────────────────────────────
+  //
+  // Voice design (Gemini's `prompted` voices): a persona invented from prose,
+  // with no reference audio. Engines without the capability get a typed 501
+  // instead of a missing-method 500.
+
+  const designVoiceHandler = async (request, reply) => {
+    const model = request.query.engine || request.query.model;
+
+    let engine;
+    try {
+      const resolved = await manager.getEngine(model);
+      engine = resolved.engine;
+    } catch (err) {
+      return sendError(reply, err);
+    }
+
+    if (typeof engine.designVoice !== 'function') {
+      return reply.code(501).send({
+        error: {
+          message: `Voice design is not available on ${model || 'this engine'}.`,
+          type: 'invalid_request_error',
+          code: 'design_not_supported',
+        },
+      });
+    }
+
+    try {
+      const body = request.body || {};
+      const result = await engine.designVoice({
+        prompt: body.prompt,
+        name: body.name,
+        base_voice: body.base_voice,
+        store: body.store,
+        language_code: body.language_code,
+        gender: body.gender,
+        description: body.description,
+        model: body.model,
+      });
+      await voiceCache.invalidate(voiceCache.engineKey(model, manager.defaultEngine));
+      reply.send(result);
+    } catch (err) {
+      sendError(reply, err);
+    }
+  };
+
+  app.post('/v1/voices/design', designVoiceHandler);
+
+  // ── GET /v1/voices/library ────────────────────────────────────────────────
+  //
+  // A provider's extended catalogue, filtered. Gemini's Extended Voice Library
+  // is 2 114 prebuilt voices with language/region/accent/persona metadata — too
+  // many to merge into /v1/voices, and only useful with filters.
+
+  const voiceLibraryHandler = async (request, reply) => {
+    const model = request.query.engine || request.query.model;
+
+    let engine;
+    try {
+      const resolved = await manager.getEngine(model);
+      engine = resolved.engine;
+    } catch (err) {
+      return sendError(reply, err);
+    }
+
+    if (typeof engine.listLibrary !== 'function') {
+      return reply.code(501).send({
+        error: {
+          message: `No extended voice library on ${model || 'this engine'}.`,
+          type: 'invalid_request_error',
+          code: 'library_not_supported',
+        },
+      });
+    }
+
+    try {
+      const result = await engine.listLibrary({
+        language: request.query.language,
+        region: request.query.region,
+        accent: request.query.accent,
+        gender: request.query.gender,
+        persona: request.query.persona,
+        context: request.query.context,
+        page_size: request.query.page_size,
+        page_token: request.query.page_token,
+      });
+      reply.send(result);
+    } catch (err) {
+      sendError(reply, err);
+    }
+  };
+
+  app.get('/v1/voices/library', voiceLibraryHandler);
+
+  // ── GET /v1/voices/consent-phrases ────────────────────────────────────────
+  //
+  // The exact wording a replication recording must recite. One source of truth:
+  // the adapter that validates the upload also serves the text the human reads.
+
+  const consentPhrasesHandler = async (request, reply) => {
+    const model = request.query.engine || request.query.model;
+
+    let engine;
+    try {
+      const resolved = await manager.getEngine(model);
+      engine = resolved.engine;
+    } catch (err) {
+      return sendError(reply, err);
+    }
+
+    if (!engine.consentPhrases) {
+      return reply.code(501).send({
+        error: {
+          message: `Voice replication is not available on ${model || 'this engine'}.`,
+          type: 'invalid_request_error',
+          code: 'cloning_not_supported',
+        },
+      });
+    }
+
+    reply.send(engine.consentPhrases);
+  };
+
+  app.get('/v1/voices/consent-phrases', consentPhrasesHandler);
 
   // ── POST /v1/voices/preset ────────────────────────────────────────────────
 

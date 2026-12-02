@@ -1,15 +1,183 @@
 <div class="page-gemini-voices">
     <header style="margin-bottom: var(--nui-space-double)">
-        <h1>Gemini / Grok — Voice Presets</h1>
-        <p class="lead">Combine an Gemini voice with instructions to create a reusable character preset.</p>
+        <h1>Gemini — Voices</h1>
+        <p class="lead">Design a voice from a description, replicate a real speaker (needs a consent recording), browse the 2 114-voice library, or save a preset. Requires Gemini 3.8 TTS.</p>
     </header>
 
     <nui-card>
-        <h3 style="margin-top: 0">Create Preset</h3>
-        <p class="lead" style="margin-bottom: var(--nui-space)">Choose a base voice and write instructions that define how it speaks.</p>
+        <h3 style="margin-top: 0">Design a voice <span style="font-weight:400;font-size:0.8em;color:var(--color-shade6)">— from prose, no recording</span></h3>
+        <p class="lead" style="margin-bottom: var(--nui-space)">Describe age, timbre, accent and delivery. Creating returns a free sample you can play straight away.</p>
 
         <nui-input-group>
-            <label for="preset-name">Preset Name</label>
+            <label for="design-name">Name</label>
+            <nui-input>
+                <input type="text" id="design-name" placeholder="Warm British Astronomer">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="design-prompt">Description</label>
+            <nui-textarea min-rows="3" max-rows="6">
+                <textarea id="design-prompt" placeholder="A warm, thoughtful astronomer in his late 60s with a gentle British accent, speaking with quiet wonder."></textarea>
+            </nui-textarea>
+        </nui-input-group>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:var(--nui-space);">
+            <nui-input-group>
+                <label for="design-language">Language code</label>
+                <nui-input>
+                    <input type="text" id="design-language" placeholder="en-GB">
+                </nui-input>
+            </nui-input-group>
+            <nui-input-group>
+                <label for="design-gender">Gender</label>
+                <nui-select>
+                    <select id="design-gender">
+                        <option value="">unspecified</option>
+                        <option value="male">male</option>
+                        <option value="female">female</option>
+                    </select>
+                </nui-select>
+            </nui-input-group>
+        </div>
+
+        <nui-input-group>
+            <label for="design-base">Base voice (optional — "remix" an existing voice)</label>
+            <nui-select>
+                <select id="design-base"><option value="">none — invent from the description</option></select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label>
+                <input type="checkbox" id="design-store" checked>
+                Store in the project (unchecked = a 7-day key nSpeech cannot delete)
+            </label>
+        </nui-input-group>
+
+        <nui-button-container gap="medium">
+            <nui-button variant="primary" id="btn-design">
+                <button type="button">Create voice</button>
+            </nui-button>
+        </nui-button-container>
+
+        <div id="design-status" style="margin-top: var(--nui-space);"></div>
+        <audio id="design-sample" controls style="width:100%;margin-top:var(--nui-space);display:none;"></audio>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Replicate a voice <span style="font-weight:400;font-size:0.8em;color:var(--color-shade6)">— a real person, with their consent</span></h3>
+        <p class="lead" style="margin-bottom: var(--nui-space)">This reproduces a <strong>human</strong> voice, not a synthetic one. Google verifies consent, so both clips must be genuine human audio — synthetic or watermarked audio is rejected, and that includes renders of a voice clone or of a voice designed elsewhere (ElevenLabs, F5, MiniMax).</p>
+        <p class="lead" style="margin-bottom: var(--nui-space);font-size:0.9em">Recreating an <em>invented</em> persona? Use <strong>Design a voice</strong> above — describe the same character instead. Replication is only for a speaker who exists and can record the consent line.</p>
+
+        <nui-input-group>
+            <label for="clone-name">Name</label>
+            <nui-input>
+                <input type="text" id="clone-name" placeholder="David">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="clone-source">Source clip — 10–30 s of the speaker</label>
+            <nui-input>
+                <input type="file" id="clone-source" accept="audio/*">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="consent-locale">Consent language</label>
+            <nui-select>
+                <select id="consent-locale"><option value="">Loading...</option></select>
+            </nui-select>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label for="consent-phrase">The speaker must read this aloud, word for word</label>
+            <nui-textarea min-rows="2" max-rows="4">
+                <textarea id="consent-phrase" readonly placeholder="Loading the consent statement..."></textarea>
+            </nui-textarea>
+        </nui-input-group>
+
+        <nui-button-container gap="medium">
+            <nui-button id="btn-copy-consent">
+                <button type="button">Copy consent sentence</button>
+            </nui-button>
+        </nui-button-container>
+
+        <nui-input-group>
+            <label for="clone-consent-file">Consent recording (WAV or MP3)</label>
+            <nui-input>
+                <input type="file" id="clone-consent-file" accept="audio/*">
+            </nui-input>
+        </nui-input-group>
+
+        <nui-input-group>
+            <label>
+                <input type="checkbox" id="clone-store" checked>
+                Store in the project (unchecked = 7-day key, cannot be deleted)
+            </label>
+        </nui-input-group>
+
+        <nui-button-container gap="medium">
+            <nui-button variant="primary" id="btn-replicate">
+                <button type="button">Create replicated voice</button>
+            </nui-button>
+        </nui-button-container>
+
+        <div id="clone-status" style="margin-top: var(--nui-space);"></div>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Custom voices</h3>
+        <p class="lead" style="margin-bottom: var(--nui-space)">Voices created in this project. Stored voices live at Google and count against the 200-per-project cap; unused ones expire after a year.</p>
+        <div id="custom-list"><p style="color: var(--color-shade6)">Loading...</p></div>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Voice library <span style="font-weight:400;font-size:0.8em;color:var(--color-shade6)">— 2 114 prebuilt voices</span></h3>
+        <p class="lead" style="margin-bottom: var(--nui-space)">Filtered by language and accent. Narrow it down — an unfiltered request returns a page of 200.</p>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:var(--nui-space);">
+            <nui-input-group>
+                <label for="lib-language">Language</label>
+                <nui-input>
+                    <input type="text" id="lib-language" placeholder="de-DE">
+                </nui-input>
+            </nui-input-group>
+            <nui-input-group>
+                <label for="lib-accent">Accent</label>
+                <nui-input>
+                    <input type="text" id="lib-accent" placeholder="Standard German">
+                </nui-input>
+            </nui-input-group>
+            <nui-input-group>
+                <label for="lib-gender">Gender</label>
+                <nui-select>
+                    <select id="lib-gender">
+                        <option value="">any</option>
+                        <option value="male">male</option>
+                        <option value="female">female</option>
+                    </select>
+                </nui-select>
+            </nui-input-group>
+        </div>
+
+        <nui-button-container gap="medium">
+            <nui-button variant="primary" id="btn-library">
+                <button type="button">Search library</button>
+            </nui-button>
+        </nui-button-container>
+
+        <div id="library-status" style="margin-top: var(--nui-space);"></div>
+        <div id="library-list"></div>
+    </nui-card>
+
+    <nui-card>
+        <h3 style="margin-top: 0">Create preset</h3>
+        <p class="lead" style="margin-bottom: var(--nui-space)">Combine a voice with instructions to make a reusable character preset.</p>
+
+        <nui-input-group>
+            <label for="preset-name">Preset name</label>
             <nui-input>
                 <input type="text" id="preset-name" placeholder="Smart Lady">
             </nui-input>
@@ -23,7 +191,7 @@
         </nui-input-group>
 
         <nui-input-group>
-            <label for="preset-voice">Base Voice</label>
+            <label for="preset-voice">Base voice</label>
             <nui-select id="preset-voice-select">
                 <select id="preset-voice"><option value="">Loading...</option></select>
             </nui-select>
@@ -37,7 +205,7 @@
         </nui-input-group>
 
         <nui-input-group>
-            <label for="preset-test-phrase">Test Phrase</label>
+            <label for="preset-test-phrase">Test phrase</label>
             <nui-textarea min-rows="1" max-rows="3">
                 <textarea id="preset-test-phrase" placeholder="This is a preview of the selected voice.">Hello, this is a preview of my voice. I hope you enjoy the sound of it.</textarea>
             </nui-textarea>
@@ -45,7 +213,7 @@
 
         <nui-button-container gap="medium">
             <nui-button variant="primary" id="btn-save-preset">
-                <button type="button">Save Preset</button>
+                <button type="button">Save preset</button>
             </nui-button>
             <nui-button id="btn-preview-preset">
                 <button type="button">Preview</button>
@@ -56,7 +224,7 @@
     </nui-card>
 
     <nui-card>
-        <h3 style="margin-top: 0">Your Presets</h3>
+        <h3 style="margin-top: 0">Your presets</h3>
         <div id="preset-list"><p style="color: var(--color-shade6)">Loading...</p></div>
     </nui-card>
 
@@ -66,6 +234,8 @@
 <script type="nui/page">
 function init(element, params, nui) {
     var ENGINE = 'gemini';
+    var PRESET_PHRASE = 'Hello, this is a preview of my voice. I hope you enjoy the sound of it.';
+
     var presetListEl = element.querySelector('#preset-list');
     var statusEl = element.querySelector('#preset-status');
     var voiceSelect = element.querySelector('#preset-voice-select');
@@ -75,32 +245,343 @@ function init(element, params, nui) {
     var instructionsInput = element.querySelector('#preset-instructions');
     var testPhraseEl = element.querySelector('#preset-test-phrase');
     var audioEl = element.querySelector('#preset-audio');
+
+    var customListEl = element.querySelector('#custom-list');
+    var designStatusEl = element.querySelector('#design-status');
+    var designSampleEl = element.querySelector('#design-sample');
+    var cloneStatusEl = element.querySelector('#clone-status');
+    var libraryStatusEl = element.querySelector('#library-status');
+    var libraryListEl = element.querySelector('#library-list');
+    var designBaseEl = element.querySelector('#design-base');
+    var consentLocaleEl = element.querySelector('#consent-locale');
+    var consentPhraseEl = element.querySelector('#consent-phrase');
+
+    var consentPhrases = {};
+
     var allVoices = [];
     var abortController = null;
     var mediaSource = null;
 
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
     function loadAll() {
-        fetch('/v1/voices?engine=' + ENGINE)
+        return fetch('/v1/voices?engine=' + ENGINE)
             .then(function(r) { return r.json(); })
             .then(function(d) {
                 allVoices = d.voices || [];
-                populateDropdown();
+                populateDropdowns();
+                renderCustom();
                 loadPresets();
             })
             .catch(function(err) {
-                presetListEl.innerHTML = '<p style="color:var(--color-danger)">Failed: ' + err.message + '</p>';
+                presetListEl.innerHTML = '<p style="color:var(--color-danger)">Failed: ' + esc(err.message) + '</p>';
             });
     }
 
-    function populateDropdown() {
-        var options = [];
-        for (var i = 0; i < allVoices.length; i++) {
-            if (allVoices[i].voice_type !== 'preset') {
-                options.push({ value: allVoices[i].voice_id, label: allVoices[i].name + ' — ' + (allVoices[i].description || '') });
-            }
-        }
-        voiceSelect.setItems([{ group: 'Gemini Voices', options: options }]);
+    function isCustom(v) {
+        return v.voice_type === 'gemini_prompted' || v.voice_type === 'gemini_replicated'
+            || (typeof v.voice_id === 'string' && /^voice(key)?_/.test(v.voice_id));
     }
+
+    // The wording comes from the server, not this file: a character off and
+    // Google's verification fails with nothing useful in the response.
+    function loadConsentPhrases() {
+        return fetch('/v1/voices/consent-phrases?engine=' + ENGINE)
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                consentPhrases = d.phrases || {};
+                var locales = Object.keys(consentPhrases);
+                if (!locales.length) {
+                    consentPhraseEl.value = '';
+                    consentLocaleEl.innerHTML = '<option value="">unavailable</option>';
+                    cloneStatusEl.innerHTML = '<span style="color:var(--color-shade6);">Consent statements unavailable — the server needs a restart to expose them.</span>';
+                    return;
+                }
+                consentLocaleEl.innerHTML = locales.map(function(l) {
+                    return '<option value="' + esc(l) + '"' + (l === d.default ? ' selected' : '') + '>' + esc(l) + '</option>';
+                }).join('');
+                consentPhraseEl.value = consentPhrases[consentLocaleEl.value] || '';
+            })
+            .catch(function(err) {
+                consentLocaleEl.innerHTML = '<option value="">unavailable</option>';
+                consentPhraseEl.value = '';
+                cloneStatusEl.innerHTML = '<span style="color:var(--color-shade6);">Consent statements unavailable: ' + esc(err.message) + '</span>';
+            });
+    }
+
+    function populateDropdowns() {
+        var options = [];
+        var baseOptions = ['<option value="">none — invent from the description</option>'];
+        for (var i = 0; i < allVoices.length; i++) {
+            var v = allVoices[i];
+            if (v.voice_type === 'preset') continue;
+            var label = v.name + (v.description ? ' — ' + v.description : '');
+            options.push({ value: v.voice_id, label: label });
+            baseOptions.push('<option value="' + esc(v.voice_id) + '">' + esc(v.name) + '</option>');
+        }
+        if (voiceSelect.setItems) voiceSelect.setItems([{ group: 'Gemini voices', options: options }]);
+        designBaseEl.innerHTML = baseOptions.join('');
+    }
+
+    function renderCustom() {
+        var custom = allVoices.filter(isCustom);
+        if (!custom.length) {
+            customListEl.innerHTML = '<p style="color: var(--color-shade6);">No custom voices yet.</p>';
+            return;
+        }
+        var html = '<div style="display:grid;gap:var(--nui-space-half);">';
+        for (var i = 0; i < custom.length; i++) {
+            var v = custom[i];
+            var meta = [v.type || v.voice_type, v.language && v.language !== 'auto' ? v.language : null,
+                        v.expires_at ? 'expires ' + String(v.expires_at).slice(0, 10) : null]
+                .filter(Boolean).join(' · ');
+            html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:var(--nui-space-half);padding:var(--nui-space-half);border:1px solid var(--border-shade1-4);border-radius:var(--border-radius1-3);">' +
+                '<div><strong>' + esc(v.name) + '</strong> <code style="font-size:0.85em;">' + esc(v.voice_id) + '</code><br>' +
+                '<span style="color:var(--color-shade6);font-size:0.85em;">' + esc(meta) + '</span></div>' +
+                '<div style="display:flex;gap:var(--nui-space-half);">' +
+                '<nui-button data-play-voice="' + esc(v.voice_id) + '"><button type="button">Preview</button></nui-button>' +
+                '<nui-button variant="danger" data-delete-voice="' + esc(v.voice_id) + '"><button type="button">Delete</button></nui-button>' +
+                '</div></div>';
+        }
+        html += '</div>';
+        customListEl.innerHTML = html;
+
+        var playBtns = customListEl.querySelectorAll('[data-play-voice]');
+        for (var p = 0; p < playBtns.length; p++) {
+            (function(id) {
+                playBtns[p].querySelector('button').addEventListener('click', function() { playVoice(id, 'Playing ' + id); });
+            })(playBtns[p].dataset.playVoice);
+        }
+
+        var delBtns = customListEl.querySelectorAll('[data-delete-voice]');
+        for (var d = 0; d < delBtns.length; d++) {
+            (function(id) {
+                delBtns[d].querySelector('button').addEventListener('click', function() { deleteVoice(id); });
+            })(delBtns[d].dataset.deleteVoice);
+        }
+    }
+
+    // ── playback ────────────────────────────────────────────────────────────
+
+    function stop() {
+        if (abortController) { abortController.abort(); abortController = null; }
+        if (audioEl) { audioEl.pause(); audioEl.src = ''; }
+        if (mediaSource && mediaSource.readyState === 'open') { try { mediaSource.endOfStream(); } catch (_) {} }
+        mediaSource = null;
+    }
+
+    function playSpeech(body, statusNode, label) {
+        stop();
+        abortController = new AbortController();
+        var newAudio = document.createElement('audio');
+        newAudio.controls = true;
+        newAudio.style.cssText = 'width:100%;margin-top:var(--nui-space);display:block;';
+        if (audioEl.parentNode) audioEl.replaceWith(newAudio);
+        audioEl = newAudio;
+        mediaSource = new MediaSource();
+        audioEl.src = URL.createObjectURL(mediaSource);
+        if (statusNode) statusNode.innerHTML = '<span style="color:var(--color-shade6);">' + esc(label) + '</span>';
+
+        mediaSource.addEventListener('sourceopen', function() {
+            var sb = mediaSource.addSourceBuffer('audio/mpeg');
+            var queue = [], appending = false, ended = false;
+            function tryPlay() { if (audioEl.paused && sb.buffered.length > 0) audioEl.play().catch(function() {}); }
+            function pumpQueue() {
+                if (appending || queue.length === 0) {
+                    if (ended && !appending && mediaSource.readyState === 'open') mediaSource.endOfStream();
+                    return;
+                }
+                appending = true;
+                sb.appendBuffer(queue.shift());
+                sb.addEventListener('updateend', function() { appending = false; tryPlay(); pumpQueue(); }, { once: true });
+            }
+            fetch('/v1/audio/speech', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+                signal: abortController.signal
+            })
+                .then(function(res) {
+                    if (!res.ok) return res.json().then(function(d) { throw new Error(d.error ? d.error.message : 'HTTP ' + res.status); });
+                    return res.body.getReader();
+                })
+                .then(function(reader) {
+                    function readLoop() {
+                        reader.read().then(function(result) {
+                            if (result.done) { ended = true; pumpQueue(); return; }
+                            queue.push(result.value); pumpQueue(); readLoop();
+                        });
+                    }
+                    readLoop();
+                })
+                .catch(function(err) {
+                    if (err.name !== 'AbortError' && statusNode) {
+                        statusNode.innerHTML = '<span style="color:var(--color-danger);">Preview failed: ' + esc(err.message) + '</span>';
+                    }
+                });
+        }, { once: true });
+    }
+
+    function playVoice(voiceId, label, instructions) {
+        playSpeech({ model: ENGINE, input: PRESET_PHRASE, voice: voiceId, instructions: instructions || '', response_format: 'mp3' },
+            null, label);
+    }
+
+    // ── design ──────────────────────────────────────────────────────────────
+
+    function createDesigned() {
+        var prompt = element.querySelector('#design-prompt').value.trim();
+        var name = element.querySelector('#design-name').value.trim();
+        if (!prompt) { designStatusEl.innerHTML = '<span style="color:var(--color-danger);">A description is required.</span>'; return; }
+        designStatusEl.innerHTML = '<span style="color:var(--color-shade6);">Designing — this can take a few seconds...</span>';
+        designSampleEl.style.display = 'none';
+
+        fetch('/v1/voices/design?engine=' + ENGINE, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                prompt: prompt,
+                name: name || undefined,
+                base_voice: element.querySelector('#design-base').value || undefined,
+                language_code: element.querySelector('#design-language').value.trim() || undefined,
+                gender: element.querySelector('#design-gender').value || undefined,
+                store: element.querySelector('#design-store').checked
+            })
+        })
+            .then(function(r) { return r.json().then(function(d) { if (!r.ok) throw new Error(d.error ? d.error.message : 'HTTP ' + r.status); return d; }); })
+            .then(function(d) {
+                designStatusEl.innerHTML = '<span style="color:var(--color-highlight);">Created <code>' + esc(d.voice_id) + '</code> — stored at Google.' + (d.sample_audio ? ' Sample below.' : '') + '</span>';
+                if (d.sample_audio) {
+                    designSampleEl.src = d.sample_audio;
+                    designSampleEl.style.display = 'block';
+                    designSampleEl.play().catch(function() {});
+                }
+                element.querySelector('#design-prompt').value = '';
+                element.querySelector('#design-name').value = '';
+                return loadAll();
+            })
+            .catch(function(err) {
+                designStatusEl.innerHTML = '<span style="color:var(--color-danger);">Design failed: ' + esc(err.message) + '</span>';
+            });
+    }
+
+    // ── replication ─────────────────────────────────────────────────────────
+
+    function createReplicated() {
+        var sourceEl = element.querySelector('#clone-source');
+        var consentEl = element.querySelector('#clone-consent-file');
+        var name = element.querySelector('#clone-name').value.trim();
+
+        if (!sourceEl.files.length) { cloneStatusEl.innerHTML = '<span style="color:var(--color-danger);">A source clip is required.</span>'; return; }
+        if (!consentEl.files.length) { cloneStatusEl.innerHTML = '<span style="color:var(--color-danger);">A consent recording is required — Google verifies it.</span>'; return; }
+
+        var fd = new FormData();
+        fd.append('audio', sourceEl.files[0]);
+        fd.append('consent_audio', consentEl.files[0]);
+        fd.append('name', name || ('clone_' + Date.now()));
+        fd.append('store', element.querySelector('#clone-store').checked ? 'true' : 'false');
+
+        cloneStatusEl.innerHTML = '<span style="color:var(--color-shade6);">Verifying and creating — this can take a while...</span>';
+
+        fetch('/v1/voices/clone?engine=' + ENGINE, { method: 'POST', body: fd })
+            .then(function(r) { return r.json().then(function(d) { if (!r.ok) throw new Error(d.error ? d.error.message : 'HTTP ' + r.status); return d; }); })
+            .then(function(d) {
+                cloneStatusEl.innerHTML = '<span style="color:var(--color-highlight);">Replicated <code>' + esc(d.voice_id) + '</code>' +
+                    (d.expires_at ? ' — expires ' + esc(String(d.expires_at).slice(0, 10)) : '') + '</span>';
+                sourceEl.value = '';
+                consentEl.value = '';
+                element.querySelector('#clone-name').value = '';
+                return loadAll();
+            })
+            .catch(function(err) {
+                cloneStatusEl.innerHTML = '<span style="color:var(--color-danger);">Replication failed: ' + esc(err.message) + '</span>';
+            });
+    }
+
+    // ── delete ──────────────────────────────────────────────────────────────
+
+    function deleteVoice(id) {
+        fetch('/v1/voices/' + encodeURIComponent(id) + '?engine=' + ENGINE, { method: 'DELETE' })
+            .then(function(r) { return r.json().then(function(d) { if (!r.ok) throw new Error(d.error ? d.error.message : 'HTTP ' + r.status); return d; }); })
+            .then(function() { loadAll(); })
+            .catch(function(err) {
+                customListEl.insertAdjacentHTML('afterbegin',
+                    '<p style="color:var(--color-danger);">Delete failed: ' + esc(err.message) + '</p>');
+            });
+    }
+
+    // ── library ─────────────────────────────────────────────────────────────
+
+    function searchLibrary() {
+        var q = [];
+        var language = element.querySelector('#lib-language').value.trim();
+        var accent = element.querySelector('#lib-accent').value.trim();
+        var gender = element.querySelector('#lib-gender').value;
+        if (language) q.push('language=' + encodeURIComponent(language));
+        if (accent) q.push('accent=' + encodeURIComponent(accent));
+        if (gender) q.push('gender=' + encodeURIComponent(gender));
+        q.push('page_size=200');
+
+        libraryStatusEl.innerHTML = '<span style="color:var(--color-shade6);">Searching...</span>';
+        libraryListEl.innerHTML = '';
+
+        fetch('/v1/voices/library?engine=' + ENGINE + '&' + q.join('&'))
+            .then(function(r) { return r.json().then(function(d) { if (!r.ok) throw new Error(d.error ? d.error.message : 'HTTP ' + r.status); return d; }); })
+            .then(function(d) {
+                var voices = d.voices || [];
+                libraryStatusEl.innerHTML = '<span style="color:var(--color-shade6);">' + voices.length + ' voice(s)' +
+                    (d.next_page_token ? ' — more available, narrow the filter' : '') + '</span>';
+                if (!voices.length) return;
+
+                var html = '<div style="display:grid;gap:var(--nui-space-half);margin-top:var(--nui-space);">';
+                for (var i = 0; i < voices.length; i++) {
+                    var v = voices[i];
+                    var meta = [v.language, v.accent, v.gender, v.persona].filter(Boolean).join(' · ');
+                    html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:var(--nui-space-half);padding:var(--nui-space-half);border:1px solid var(--border-shade1-4);border-radius:var(--border-radius1-3);">' +
+                        '<div><strong>' + esc(v.name) + '</strong> <code style="font-size:0.85em;">' + esc(v.voice_id) + '</code><br>' +
+                        '<span style="color:var(--color-shade6);font-size:0.85em;">' + esc(meta) + '</span><br>' +
+                        '<span style="color:var(--color-shade6);font-size:0.82em;">' + esc(v.description) + '</span></div>' +
+                        '<div style="display:flex;gap:var(--nui-space-half);">' +
+                        '<nui-button data-play-library="' + esc(v.voice_id) + '"><button type="button">Preview</button></nui-button>' +
+                        '<nui-button data-use-base="' + esc(v.voice_id) + '"><button type="button">Use as base</button></nui-button>' +
+                        '</div></div>';
+                }
+                html += '</div>';
+                libraryListEl.innerHTML = html;
+
+                var playBtns = libraryListEl.querySelectorAll('[data-play-library]');
+                for (var p = 0; p < playBtns.length; p++) {
+                    (function(id) {
+                        playBtns[p].querySelector('button').addEventListener('click', function() {
+                            playSpeech({ model: ENGINE, input: PRESET_PHRASE, voice: id, response_format: 'mp3' },
+                                libraryStatusEl, 'Playing ' + id);
+                        });
+                    })(playBtns[p].dataset.playLibrary);
+                }
+
+                var baseBtns = libraryListEl.querySelectorAll('[data-use-base]');
+                for (var b = 0; b < baseBtns.length; b++) {
+                    (function(id) {
+                        baseBtns[b].querySelector('button').addEventListener('click', function() {
+                            var opt = document.createElement('option');
+                            opt.value = id; opt.textContent = id; opt.selected = true;
+                            designBaseEl.appendChild(opt);
+                            designStatusEl.innerHTML = '<span style="color:var(--color-highlight);">Base voice set to <code>' + esc(id) + '</code> — scroll up to design.</span>';
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                        });
+                    })(baseBtns[b].dataset.useBase);
+                }
+            })
+            .catch(function(err) {
+                libraryStatusEl.innerHTML = '<span style="color:var(--color-danger);">Library failed: ' + esc(err.message) + '</span>';
+            });
+    }
+
+    // ── presets ─────────────────────────────────────────────────────────────
 
     function loadPresets() {
         var presets = allVoices.filter(function(v) { return v.voice_type === 'preset'; });
@@ -112,11 +593,11 @@ function init(element, params, nui) {
         for (var i = 0; i < presets.length; i++) {
             var p = presets[i];
             html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:var(--nui-space-half);border:1px solid var(--border-shade1-4);border-radius:var(--border-radius1-3);">' +
-                '<div><strong>' + p.name + '</strong> <code style="font-size:0.85em;">' + p.voice_id + '</code><br>' +
-                '<span style="color:var(--color-shade6);font-size:0.85em;">voice: <code>' + p.base_voice + '</code>' + (p.instructions ? ' \u2014 ' + p.instructions.slice(0, 50) + '\u2026' : '') + '</span></div>' +
+                '<div><strong>' + esc(p.name) + '</strong> <code style="font-size:0.85em;">' + esc(p.voice_id) + '</code><br>' +
+                '<span style="color:var(--color-shade6);font-size:0.85em;">voice: <code>' + esc(p.base_voice) + '</code>' + (p.instructions ? ' \u2014 ' + esc(p.instructions.slice(0, 50)) + '\u2026' : '') + '</span></div>' +
                 '<div style="display:flex;gap:var(--nui-space-half);">' +
-                '<nui-button data-preview-preset="' + p.voice_id + '"><button type="button">Preview</button></nui-button>' +
-                '<nui-button variant="danger" data-delete-preset="' + p.voice_id + '"><button type="button">Delete</button></nui-button>' +
+                '<nui-button data-preview-preset="' + esc(p.voice_id) + '"><button type="button">Preview</button></nui-button>' +
+                '<nui-button variant="danger" data-delete-preset="' + esc(p.voice_id) + '"><button type="button">Delete</button></nui-button>' +
                 '</div></div>';
         }
         html += '</div>';
@@ -130,18 +611,11 @@ function init(element, params, nui) {
         }
 
         var deleteBtns = presetListEl.querySelectorAll('[data-delete-preset]');
-        for (var d = 0; d < deleteBtns.length; d++) {
+        for (var e = 0; e < deleteBtns.length; e++) {
             (function(id) {
-                deleteBtns[d].querySelector('button').addEventListener('click', function() { deletePreset(id); });
-            })(deleteBtns[d].dataset.deletePreset);
+                deleteBtns[e].querySelector('button').addEventListener('click', function() { deletePreset(id); });
+            })(deleteBtns[e].dataset.deletePreset);
         }
-    }
-
-    function stop() {
-        if (abortController) { abortController.abort(); abortController = null; }
-        if (audioEl) { audioEl.pause(); audioEl.src = ''; }
-        if (mediaSource && mediaSource.readyState === 'open') { try { mediaSource.endOfStream(); } catch (_) {} }
-        mediaSource = null;
     }
 
     function previewCurrent() {
@@ -149,51 +623,22 @@ function init(element, params, nui) {
         var voice = voiceSelectEl.value;
         var instructions = instructionsInput.value.trim();
         if (!voice) { statusEl.innerHTML = '<span style="color:var(--color-danger);">Select a base voice first.</span>'; return; }
-        stop();
-        abortController = new AbortController();
-        var startTime = performance.now();
-        var newAudio = document.createElement('audio'); newAudio.controls = true; newAudio.style.cssText = 'width: 100%; margin-top: var(--nui-space); display: block;';
-        if (audioEl.parentNode) audioEl.replaceWith(newAudio); audioEl = newAudio;
-        mediaSource = new MediaSource(); audioEl.src = URL.createObjectURL(mediaSource);
-        statusEl.innerHTML = '<span style="color:var(--color-shade6);">Previewing...</span>';
-        mediaSource.addEventListener('sourceopen', function() {
-            var sb = mediaSource.addSourceBuffer('audio/mpeg');
-            var queue = [], appending = false, ended = false;
-            function tryPlay() { if (!audioEl.paused || sb.buffered.length === 0) return; audioEl.play().catch(function() {}); }
-            function pumpQueue() { if (appending || queue.length === 0) { if (ended && !appending && mediaSource.readyState === 'open') { mediaSource.endOfStream(); statusEl.innerHTML = ''; } return; } appending = true; sb.appendBuffer(queue.shift()); sb.addEventListener('updateend', function() { appending = false; tryPlay(); pumpQueue(); }, { once: true }); }
-            fetch('/v1/audio/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: ENGINE, input: text, voice: voice, instructions: instructions, response_format: 'mp3' }), signal: abortController.signal })
-                .then(function(res) { if (!res.ok) return res.json().then(function(d) { throw new Error(d.error ? d.error.message : 'HTTP ' + res.status); }); return res.body.getReader(); })
-                .then(function(reader) { function readLoop() { reader.read().then(function(result) { if (result.done) { ended = true; pumpQueue(); return; } queue.push(result.value); pumpQueue(); readLoop(); }); } readLoop(); })
-                .catch(function(err) { if (err.name !== 'AbortError') statusEl.innerHTML = '<span style="color:var(--color-danger);">Preview failed: ' + err.message + '</span>'; });
-        }, { once: true });
+        playSpeech({ model: ENGINE, input: text, voice: voice, instructions: instructions, response_format: 'mp3' },
+            statusEl, 'Previewing...');
     }
 
     function previewPreset(id) {
         var preset = allVoices.find(function(v) { return v.voice_id === id && v.voice_type === 'preset'; });
         if (!preset) return;
-        stop();
-        abortController = new AbortController();
-        var newAudio = document.createElement('audio'); newAudio.controls = true; newAudio.style.cssText = 'width: 100%; margin-top: var(--nui-space); display: block;';
-        if (audioEl.parentNode) audioEl.replaceWith(newAudio); audioEl = newAudio;
-        mediaSource = new MediaSource(); audioEl.src = URL.createObjectURL(mediaSource);
-        statusEl.innerHTML = '<span style="color:var(--color-shade6);">Playing preset: ' + preset.name + '</span>';
-        mediaSource.addEventListener('sourceopen', function() {
-            var sb = mediaSource.addSourceBuffer('audio/mpeg');
-            var queue = [], appending = false, ended = false;
-            function tryPlay() { if (!audioEl.paused || sb.buffered.length === 0) return; audioEl.play().catch(function() {}); }
-            function pumpQueue() { if (appending || queue.length === 0) { if (ended && !appending && mediaSource.readyState === 'open') { mediaSource.endOfStream(); statusEl.innerHTML = ''; } return; } appending = true; sb.appendBuffer(queue.shift()); sb.addEventListener('updateend', function() { appending = false; tryPlay(); pumpQueue(); }, { once: true }); }
-            fetch('/v1/audio/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: ENGINE, input: preset.name + '. This is a preset preview.', voice: id, response_format: 'mp3' }), signal: abortController.signal })
-                .then(function(res) { if (!res.ok) return res.json().then(function(d) { throw new Error(d.error ? d.error.message : 'HTTP ' + res.status); }); return res.body.getReader(); })
-                .then(function(reader) { function readLoop() { reader.read().then(function(result) { if (result.done) { ended = true; pumpQueue(); return; } queue.push(result.value); pumpQueue(); readLoop(); }); } readLoop(); })
-                .catch(function(err) { if (err.name !== 'AbortError') statusEl.innerHTML = '<span style="color:var(--color-danger);">Preview failed: ' + err.message + '</span>'; });
-        }, { once: true });
+        playSpeech({ model: ENGINE, input: preset.name + '. This is a preset preview.', voice: id, response_format: 'mp3' },
+            statusEl, 'Playing preset: ' + preset.name);
     }
 
     function deletePreset(id) {
-        fetch('/v1/voices/' + id + '?engine=' + ENGINE, { method: 'DELETE' })
+        fetch('/v1/voices/' + encodeURIComponent(id) + '?engine=' + ENGINE, { method: 'DELETE' })
             .then(function(r) { return r.json(); })
             .then(function() { statusEl.innerHTML = '<span style="color:var(--color-highlight);">Preset deleted.</span>'; loadAll(); })
-            .catch(function(err) { statusEl.innerHTML = '<span style="color:var(--color-danger);">Delete failed: ' + err.message + '</span>'; });
+            .catch(function(err) { statusEl.innerHTML = '<span style="color:var(--color-danger);">Delete failed: ' + esc(err.message) + '</span>'; });
     }
 
     function savePreset() {
@@ -201,16 +646,36 @@ function init(element, params, nui) {
         var name = nameInput.value.trim();
         var voice = voiceSelectEl.value;
         var instructions = instructionsInput.value.trim();
-        if (!name || !id || !voice) { statusEl.innerHTML = '<span style="color:var(--color-danger);">Name, ID, and base voice are required.</span>'; return; }
+        if (!name || !id || !voice) { statusEl.innerHTML = '<span style="color:var(--color-danger);">Name, ID and base voice are required.</span>'; return; }
         statusEl.innerHTML = '<span style="color:var(--color-shade6);">Saving...</span>';
-        fetch('/v1/voices/preset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ engine: ENGINE, id: id, name: name, voice: voice, instructions: instructions }) })
+        fetch('/v1/voices/preset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ engine: ENGINE, id: id, name: name, voice: voice, instructions: instructions })
+        })
             .then(function(r) { return r.json(); })
-            .then(function() { statusEl.innerHTML = '<span style="color:var(--color-highlight);">Preset saved!</span>'; nameInput.value = ''; idInput.value = ''; instructionsInput.value = ''; voiceSelectEl.selectedIndex = 0; loadAll(); })
-            .catch(function(err) { statusEl.innerHTML = '<span style="color:var(--color-danger);">Save failed: ' + err.message + '</span>'; });
+            .then(function() {
+                statusEl.innerHTML = '<span style="color:var(--color-highlight);">Preset saved!</span>';
+                nameInput.value = ''; idInput.value = ''; instructionsInput.value = '';
+                loadAll();
+            })
+            .catch(function(err) { statusEl.innerHTML = '<span style="color:var(--color-danger);">Save failed: ' + esc(err.message) + '</span>'; });
     }
 
+    element.querySelector('#btn-design button').addEventListener('click', createDesigned);
+    element.querySelector('#btn-replicate button').addEventListener('click', createReplicated);
+    element.querySelector('#btn-library button').addEventListener('click', searchLibrary);
+    consentLocaleEl.addEventListener('change', function() {
+        consentPhraseEl.value = consentPhrases[consentLocaleEl.value] || '';
+    });
+    element.querySelector('#btn-copy-consent button').addEventListener('click', function() {
+        var phrase = consentPhraseEl.value;
+        if (navigator.clipboard && phrase) navigator.clipboard.writeText(phrase);
+        cloneStatusEl.innerHTML = '<span style="color:var(--color-shade6);">Copied — record the speaker reading it aloud in full, word for word.</span>';
+    });
     element.querySelector('#btn-save-preset button').addEventListener('click', savePreset);
     element.querySelector('#btn-preview-preset button').addEventListener('click', previewCurrent);
-    element.show = function() { loadAll(); };
+
+    element.show = function() { loadAll(); loadConsentPhrases(); };
 }
 </script>

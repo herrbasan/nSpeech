@@ -98,13 +98,17 @@ _register('xai', XaiAdapter, [
 });
 
 _register('gemini', GeminiAdapter, [
-  { id: 'gemini-3.1-flash-tts-preview', provider: 'gemini-3.1-flash-tts-preview', label: 'Gemini 3.1 Flash TTS (preview)', default: true },
+  { id: 'gemini-3.8-flash-tts', provider: 'gemini-3.8-flash-tts', label: 'Gemini 3.8 Flash TTS', default: true },
+  { id: 'gemini-3.8-flash-lite-tts', provider: 'gemini-3.8-flash-lite-tts', label: 'Gemini 3.8 Flash-Lite TTS' },
+  { id: 'gemini-3.1-flash-tts-preview', provider: 'gemini-3.1-flash-tts-preview', label: 'Gemini 3.1 Flash TTS (preview, legacy)' },
 ], {
-  // There is no non-preview gemini-3.1-flash-tts — Google answers 404
-  // "Model not found" (verified 2026-09-10). It was never a second model, just
-  // an inert selector entry. Kept as an alias so stored values still resolve.
+  // Aliases must keep resolving to the model they were stored for. A stored
+  // "gemini-3.1" value that silently became 3.8 would change the audio, not
+  // just the label.
   'gemini_3_1_flash_tts': 'gemini-3.1-flash-tts-preview',
   'gemini_3_1_flash_tts_preview': 'gemini-3.1-flash-tts-preview',
+  'gemini_3_8_flash_tts': 'gemini-3.8-flash-tts',
+  'gemini_3_8_flash_lite_tts': 'gemini-3.8-flash-lite-tts',
 });
 
 _register('fish', FishAdapter, [
