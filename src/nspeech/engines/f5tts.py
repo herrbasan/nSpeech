@@ -382,6 +382,10 @@ class F5TtsAdapter:
           NSPEECH_F5_MODEL_DE — bilingual engine: German model config
                                  (F5TTS_Base = vocos, F5TTS_Base_bigvgan = bigvgan)
           NSPEECH_F5_CKPT_DE  — bilingual engine: German checkpoint path
+          NSPEECH_F5_VOCAB_DE — bilingual engine: German vocab file. Required for
+                                 checkpoints whose vocab extends the base 2545
+                                 entries (e.g. marduk-ra 1.01M, 3124 entries):
+                                 the embedding table is sized from the vocab file.
         """
         if lang in self._models:
             return self._models[lang]
@@ -396,6 +400,8 @@ class F5TtsAdapter:
         elif lang == "de" and os.environ.get("NSPEECH_F5_CKPT_DE"):
             kwargs["model"] = os.environ.get("NSPEECH_F5_MODEL_DE", "F5TTS_Base")
             kwargs["ckpt_file"] = os.environ["NSPEECH_F5_CKPT_DE"]
+            if os.environ.get("NSPEECH_F5_VOCAB_DE"):
+                kwargs["vocab_file"] = os.environ["NSPEECH_F5_VOCAB_DE"]
             label = f"{kwargs['model']} + German ckpt"
         else:
             label = "F5TTS_v1_Base"  # base HF download
