@@ -24,19 +24,18 @@ const log = logger.child('transcode');
  * MediaSource Extensions reject ID3-tagged MP3 in some browsers.
  * Without tags, the stream starts directly with MP3 frame sync (0xFF). */
 const FORMAT_ARGS = {
-  mp3:  ['-c:a', 'libmp3lame', '-b:a', '64k', '-ar', '32000', '-id3v2_version', '0', '-write_id3v1', '0', '-f', 'mp3'],
+  mp3:  ['-c:a', 'libmp3lame', '-b:a', '96k', '-ar', '32000', '-id3v2_version', '0', '-write_id3v1', '0', '-f', 'mp3'],
   opus: ['-c:a', 'libopus', '-b:a', '96k', '-f', 'ogg', '-ar', '48000'],
   aac:  ['-c:a', 'aac', '-b:a', '128k', '-f', 'adts'],
 };
 
 /** Build the dynaudnorm filter string for the given peak value.
  *
- * Parameters tuned for speech:
- *   f=50    — 50ms frame size (fast adaptation, speech-friendly)
- *   g=5     — small Gaussian window (responsive, not sluggish)
- *   p=<peak> — peak target (0.80 = headroom, 0.95 = edge of distortion)
- *   m=5     — max gain 5x (14dB) — limits noise amplification for quiet sources
- *   b=1     — altboundary=true: no fade-in/fade-out at stream boundaries
+ * f=500:g=31 are ffmpeg's own defaults. The previous f=50:g=5 rode the gain on a
+ * 50 ms window, which crushed dynamics (crest 6.4 -> 4.5) and pushed the encoder
+ * into clipping (13 clipped samples on a render whose source had none) — audible
+ * as a "bit-crushed" voice that worsened as the level moved. p=<peak> is the peak
+ * target; leave headroom, the encoder overshoots what dynaudnorm targets.
  *
  * Applied to all compressed outputs (MP3, Opus, AAC). Raw PCM/WAV outputs
  * are not normalized — they pass through unchanged.
@@ -47,7 +46,7 @@ function buildLoudnessFilter(peak) {
   if (typeof peak !== 'number' || !isFinite(peak) || peak <= 0 || peak > 1) {
     throw new Error(`normalize.peak must be a finite number in (0, 1], got: ${peak}`);
   }
-  return `dynaudnorm=f=50:g=5:p=${peak}:m=5:b=1`;
+  return `dynaudnorm=f=500:g=31:p=${peak}`;
 }
 
 /**
