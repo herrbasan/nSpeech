@@ -54,6 +54,470 @@ The dashboard is the **admin UI** — voice creation, preset management, engine 
 
 ## Activity Log
 
+### 2026-12-02 — Engine update sweep; F5-TTS upgraded 1.1.22 → 1.2.0
+
+**Asked:** "check if there is updates to the engines we are using." Swept PyPI pins, HF models, GitHub repos, and the free cloud model-listing endpoints (`_scratch/check-engine-updates.cjs`, reusable). Findings: F5-TTS 1.2.0 (2026-11-26), 5 ZONOS3-Mini upstream PRs after our Nov-13 build, a new Mistral `voxtral-mini-tts-2603` beside `voxtral-mini-tts-3-0`, and a VibeVoice community-fork sync with upstream (Nov 28). Everything else current: Kokoro (v1.0 model; only kokoro-onnx 0.5→0.6.1), Chatterbox 0.1.7, faster-whisper 1.2.1, MiniMax (2.8 still flagship), ElevenLabs, Gemini 3.8, xAI (Grok Voice 2.0 was S2S-only), Supertonic (archived, frozen by design). **David: "ignore everything but the F5 updates for now"** — the rest is parked, recorded in workshop memory #7608.
+
+**F5 1.2.0 fixes that matter here:** rope-buffer precision during inference — can infer to the maximum length seen in training (this engine has no chunk gate, so long-form is the beneficiary); step-t precision under bf16 (high-nfe renders); PyTorch 2.6 device detection. 1.1.23 fixed **speed being ignored on short text** outside streaming — directly our `speed` param.
+
+**Done:** `f5-tts==1.2.0` pip-installed in `venv/f5tts` (the adapter imports only `f5_tts.model.utils.seed_everything` — unchanged API); [requirements/f5tts.txt](requirements/f5tts.txt) pinned exact; restarted through nPM. **Verified:** `scripts/smoke-f5-bilingual.py` — DE 6.7 s / EN 5.9 s, identical to the 2026-08-29 baseline, both checkpoints resident at 1.4 GB; live speed A/B through `/v1/audio/speech` on a 19-char German sentence: speed 1.0 → 1.27 s, speed 0.8 → 1.59 s, **ratio 1.252 ≈ 1/0.8** — the short-text speed fix confirmed end to end. Ear files: `logs/bilingual-{de,en}.wav`.
+
+**Parked (deliberate):** ZONOS3 rebuild — its top-p nucleus fix (PR #7, sampling now matches the reference implementation exactly) is the interesting one for the CUDA/CPU divergence we measured; Voxtral 2603 probe is paid. Both await David's go.
+
+### 2026-12-02 (later) — German fine-tune A/B: marduk-ra 1.01M rejected by ear; aihpi 420k confirmed
+
+**Asked:** "can we try this older german fine-tune?" — the `marduk-ra/F5-TTS-German` alternative found in the sweep (1.01M training steps vs our 420k, Emilia dataset, CC-BY-NC, last touched Nov 2024).
+
+**Mechanics that mattered:** marduk's `vocab.txt` is the base 2545 entries **plus 579 appended** — the checkpoint's embedding table is sized from the vocab file, so it cannot load without an explicit `vocab_file`. The adapter gained `NSPEECH_F5_VOCAB_DE` (mirrors `NSPEECH_F5_CKPT_DE`; unset for the current checkpoint, so behavior is unchanged). Reusable A/B probe: `scripts/probe-f5-german-ab.py` (`--ckpt/--vocab/--text-file/--nfe`).
+
+**Measured before the ear:** both checkpoints rendered the same text/voice at nfe 64 — short passage: 12.3 s each, 1.3× RT; 1099-char narration: 76.8 s each, 3.7–3.9× RT, peak 0.95. ASR round-trip clean on both (no vocab corruption; "3. November 2026" perfect; a "3.200" reading diverged between them — one data point, not a verdict).
+
+**Verdict (David, on the 76.8 s narration pair): "Marduk is a lot worse."** Longer training ≠ better delivery. Trial closed: checkpoint + vocab deleted (1.35 GB reclaimed), scratch files removed. Winner's ear file kept: `logs/f5german-ab/long-a-aihpi-420k.wav`. The `NSPEECH_F5_VOCAB_DE` support stays — tested, generic, and the install path for any future fine-tune whose vocab extends the base. No restart needed (the env is unset everywhere; the worker picks the adapter change up at its next restart).
+
+### 2026-11-17 — Dashboard engine switcher was dead: a stranded guard flag ate every switch
+
+**Reported:** "the change you made doesnt honor the CPU always available but one GPU engine being selected as running", then "I can't switch to F5 tho it is set as default", plus "the voice options it gives me are the options for F5".
+
+**Two separate things.** (1) The resting state *was* wrong — my fault: parking the engine on Kokoro last night to unload Zonos3 left a CPU engine holding the `current` slot with no GPU engine running. Correct invariant: Kokoro+Supertonic (`gpu:false`) always resident AND one GPU engine current. Restored by switching f5tts (current+default+loaded, both CPU engines still loaded — `getWorker`'s GPU exclusion never unloads `gpu:false` engines, so the invariant machinery was never broken). (2) The dashboard **could not** switch: reproduced live — dropdown accepts F5, value moves, popup closes, and **no request leaves the page** (zero entries in the server log all day).
+
+**Root cause, a race + fail-loud interacting.** `initNav()` (runs immediately) fetches `/engine` and calls `syncEngineSwitcher(dashboard)` — while `populateEngineSwitcher()` is still awaiting `/v1/admin/engines`, so the select is empty. nui_wc2's `setValue()` (fail-loud since the 2026-09-10 submodule sync) **throws a RangeError** on unknown values → `syncingEngineSwitcher = true` is set before the throw and never reset (no try/finally) → **the guard is stranded at true** and the `nui-change` handler silently returns on every user switch for the rest of the session. The thrown error vanishes into `initNav`'s `.catch(() => buildNavigation('kokoro'))`. Whichever fetch answers first decides the session — which is why it's intermittent. "F5 voices shown anyway" was correct per-page behavior (pages address engines explicitly), which made the dead switcher look like an engine mix-up.
+
+**Fix** (`web/js/app.js` `syncEngineSwitcher`): skip syncs whose value has no option yet (`getItems()` membership — the post-populate `initNav` re-syncs once options exist), and wrap `setValue` in try/finally so the guard can never outlive the call. **Verified live**: reload → real dropdown pick → `POST /v1/admin/engine` fires → cold start → `current=f5tts, default=f5tts`, kokoro+supertonic still loaded. The stale-tab case also can't hurt anymore: a page that loaded before a server restart simply 404s nothing — the switcher now always sends.
+
+**Noted, not chased:** the server process bounced twice around 21:06–21:07 last night (nPM auto-restart, no error logged — hard crash in the end-of-session window with multiple probe processes and engine spawns). Up cleanly for 22 h since; the nPM error log shows nothing new.
+
+
+### 2026-11-16 (final verdict) — Zonos3 within-request degradation is an upstream model limitation; nSpeech exonerated by the vendor's own studio
+
+**David, after rendering in the engine's own studio:** "actually, the degradation is the same in the studio.. so its not us.. the tech is broken."
+
+That is the decisive test — the same slow low-pass ramp in Zyphra's studio, in their default reference mode, with their shipped voices. Everything nSpeech-side has now been either fixed (transcode crush, prefill noise burst, seam level/noise, chunk scale, speaker mode) or proven irrelevant — the residual dulling is the model. This matches the lineage evidence gathered the same evening: Zyphra's tech report (embedding mode is a post-pretraining finetune; "potential problems with frozen speaker embeddings"), the 9/11-recurrent backbone, and the old Zonos folk-limit ("30 seconds is the limit", Zyphra/Zonos#98).
+
+**Where this leaves the engine:** short-form is fine (quality, speed, 43 languages, cheap cloning). Long-form narration should stay on F5 / cloud engines per the engine strategy. The whole Zonos3 integration remains uncommitted trial work; the analysis tooling (`analyze-spectrum.js`, the drift/transient/matrix probes) is engine-agnostic and stays useful.
+
+**Optionally offered (not done, public-facing):** file an upstream issue on Zyphra/ZONOS3-Mini with our measurements — the per-second spectral methodology, the reference-vs-embedding drift table, the minimal-pair design. Their issue tracker is empty; this data would be new to them. Awaiting David's go.
+
+
+### 2026-11-16 (drift solved) — Within-request degradation measured and fixed: sentence-scale chunks
+
+**Asked:** "our generations always degrade in quality after a few seconds, it does stabilize but at a degraded point." With the observation that the engine's own studio also starts slightly crisper but "is stable within a second and stays stable" — ours degrade longer and go more muffled. That observation was the key.
+
+**The mechanism, confirmed from source + measurement.** The studio renders **one line per request** and joins them client-side with a 0.35 s gap (`studio/src/state/lines.ts` `DEFAULT_GAP`, `audio/render.ts` — read in the ZONOS3-Mini checkout). nSpeech sent ~1200-char (~50 s) chunks. The model drifts **within a single request**; every fresh request resets it. Short studio lines = drift never accumulates; our long chunks = drift deep and park there. The earlier "maxChars 1200 mirrors the studio" mirrored the gap, not the request scale.
+
+**Measured with two new tools:**
+- `scripts/analyze-spectrum.js` — per-second spectral bins via the bundled ffmpeg (`astats` RMS, 4–9 kHz band ratio, `aspectralstats` centroid/rolloff85/flatness); reads files or raw f32/s16.
+- `scripts/probe-zonos3-drift.js` — same text + seed + voice rendered both ways, direct against `/v2/generate`.
+
+| render | 4–9 kHz band ratio | verdict |
+|---|---|---|
+| Melon_EN clone, one 834-char request | −21.6 → **−24.3 dB** over ~17 s, plateau | the muffle |
+| Melon_EN clone, sentence-per-request, 0.35 s gaps | **−20.5 ± 0.7 dB**, flat | studio shape |
+| Wolfgang (shipped), one 702-char request | HF flat, RMS **×2.5** (−19.8 → −11.8 dB) | level ramp |
+| Wolfgang, sentence-per-request | both flat | studio shape |
+
+The drift is spectral on clones, level on shipped voices — voice-dependent — but a fresh request fixes both. Cloning material sets the ceiling (see the band-limit entry below) but is **not** the degradation. The earlier "no monotonic spectral decay" ruling had looked at centroid, which follows phonemes; the band-ratio metric shows the decay cleanly.
+
+**Built:** registry `zonos3.maxChars: 1200 → 150` + `chunk_strategy: "sentence"`; adapter getter `sentenceChunking`; `chunking.js` `sentenceOnly` plan — sentences are never comma-split or hard-cut (an oversized sentence stands as its own chunk; the budget is a quality target, not a provider law), packing joins with a space, stitch-mode overlap forced to 0 at sentence scale. Other engines byte-identical in behavior (flag defaults false).
+
+**Why the 2026-11-15 revert of "sentence-scale 250" doesn't apply:** that attempt used plain maxChars 250, which comma/hard-cut long sentences — the strategy flag is what makes small chunks safe.
+
+**Verified:** `probe-sentence-chunking.js` 7/7 (packing, no cuts, lossless rejoin, overlap 0, stream plumbing, legacy hard-cut unchanged); `probe-chunk-gate.js` + `probe-chunk-overflow.js` still pass; `probe-zonos3-adapter.js` **42/42** (its maxChars check was stale at 4000 — updated to the sentence strategy; its "port released" check is skipped when the running server owns 1949). E2E after nPM restart: 834-char request → log `maxChars: 150, chunkCount: 10, chunkSizes [73…88]` (one sentence each), 350 ms gaps, and the delivered PCM's band ratio holds −19.6…−22.2 with **no downward trend**. Ear-test copies: `logs/zonos3-eval/drift/{A-en-cont-DRIFTS,B-en-lines-STABLE,e2e-fixed-nspeech}.wav`.
+
+**Docs:** handover §5 marked RESOLVED with the table + fix; §8 decision superseded; `docs/providers/zonos3.md` drift section now states the sentence strategy and the measurement.
+
+**Open:** David's ear verdict on the 800-char files (`logs/zonos3-eval/transient/e2e-800-{EN,DE}.wav`); `response_format: "wav"` still returns headerless PCM (pre-existing, documented).
+
+### 2026-11-16 (night) — Ear verdicts drive the final shape: 800-char chunks, drift accepted
+
+**Reported on the sentence-chunked files:** "the intonation is still very odd, you need to make longer way longer chunks. And there is an audible blib at the start and the voice sounds like fading in."
+
+**Both points taken.** Sentence-per-request kills prosody: every sentence rendered with zero discourse context reads flat/odd. The studio gets away with line-per-request because its users *author* lines; arbitrary prose needs paragraph context. And the start artifacts: re-measured prefill dose table on a fresh seed — the artifact **character varies per render** (prefill 3 → bright noise, prefill 1 → a −46 dB low-frequency thump at flatness 0.94, prefill 0 → sometimes clean, sometimes a soft self-generated pre-roll that reads as fade-in). Per-prefill tuning is fragile; at paragraph scale the start is a once-per-minute event.
+
+**Final shape:** registry `maxChars: 150 → 800` with `chunk_strategy: "sentence"` unchanged — paragraph-scale chunks (834 chars → `[745, 88]`, nine sentences of context in chunk 1), splits only between sentences, `silence_prefill_frames: 0` kept. E2E verified: head starts at speech level (no burst signature), HF drifts only ~1 dB over 30 s on the verification render, level ramp gentle (−21 → −19.5 dB). The within-request drift (2026-11-16 drift entry) returns at this scale — **accepted trade**: odd intonation was judged worse than slow tonal drift, which was never fully gone even in the studio.
+
+**If the chunk-head artifact ever needs killing:** the next lever is a leading-silence/artifact trim per chunk (the RMS-window machinery exists in `dialogue-audio.js`), not more prefill tuning.
+
+**Probes updated:** adapter check now pins maxChars 800; 42/42, sentence-chunking 7/7.
+
+### 2026-11-16 (research + reference mode) — Drift root cause found in Zyphra's own architecture; reference mode is the fix and it's wired in
+
+**Asked:** "can you research this .. it is a bit of a game breaking problem."
+
+**Research findings (sources: Zyphra's tech report arXiv 2611.16525, the ZONOS3-Mini release blog, the ggml README, Zyphra/Zonos issue #98):**
+- **Embedding mode is a short post-pretraining finetune; reference mode (up to 60 s of the clip's codec tokens in the prompt) is what the model was pretrained with.** Their report: embeddings win short-item similarity (81.2 vs 69.8) but "raw references carry prosody and recording conditions" — and they flag "potential problems with frozen speaker embeddings on target audio".
+- The backbone is 9 Gated DeltaNet (recurrent) + 2 global-attention layers: one embedding row is a thin anchor over a long generation; an in-context token prefix is not.
+- The old Zonos line had the same folk-limit ("30 seconds is the limit", issue #98) with client-side line chunking as the community answer — the studio does the same, in reference mode (the engine default).
+
+**Measured (50 s renders, same text + seed):** reference mode removes the within-request brightness drift for wideband references — Wolfgang flat AND 4–5 dB brighter; Herrbasan_DE flat on both axes; **Melon_EN (8 kHz telephone clip) still drifts in both modes — the clip itself is the bottleneck**. The level ramp persists in both modes (seam smoothing already handles it). David supplied a longer clip (`scratch/Melon_3.mp3`, 35 s / 12 kHz) → cloned as `Melon_3` → **flat on both axes through the full nSpeech stack** (HF −20.8…−21.3, RMS ±0.6, seam included, 54.6 s in 3 s).
+
+**Built:** the 5.6 GB encoder pair (`zac-encoder.gguf` + `ssl-teacher.gguf`) fetched into the engine's `gguf/`; `engines.zonos3.reference_encoder` config block (`server/config.js` + `server/engine/registry.js` pass-through); `cloneVoice` auto-encodes `<name>.codes.npy` via an **async** `zac-encoder-cli` spawn; clones with codes render in reference mode automatically (inline `speaker_reference_codes`, `readCodesNpy` parser in `server/engine/zonos3.js`); `extra_body.speaker_mode: "embedding"` and any `controls` force embedding; `deleteVoice` removes codes with the clip; voice listing carries `reference_codes`.
+
+**Two production bugs found while wiring (both fixed):** `spawnSync` for the encoder froze the server's event loop for the 6 s model load (now async spawn); and the adapter probe spawned a second engine beside the resident one — the stillborn child + owner-exit EPIPE killed the resident engine under a live clone request, twice. The probe now *adopts* a resident engine (no spawn, no stop — "Worker is idle" fixed by setting state in the adoption branch). Adapter probe 41/41 in adoption mode, engine survives.
+
+**Ear files:** `logs/zonos3-eval/refmode/melon3-e2e.wav` (the full stack), `melon-EN-reference-745.wav` (old clip, reference mode — still drifts), `herrbasan-DE-reference.wav`, `wolfgang-{embedding,reference}.wav`.
+
+**Open:** David's ear verdict on `melon3-e2e.wav`; the old `Melon_EN` voice still exists with its codes (auto-encoded) — it now renders reference mode too but stays drift-prone; consider deleting it in favour of `Melon_3`.
+
+### 2026-11-16 (late) — Seam smoothing: trim the pre-roll, flatten the ramp; drift confirmed a model limit
+
+**Reported on v3:** "the break is extreme now because it had more time to degrade, at s 55-56… either doing something very wrong or a harsh limitation we don't understand."
+
+**The break, quantified** (analyzer on the v3 file): the seam at ~53.6 s is a brightness jump — centroid 1824 Hz (chunk 1 end) → 4068 Hz (chunk 2 start) with a noise-like onset (flatness 0.53). Level was already flat in that render; the audible break = dull→bright contrast + noisy pre-roll + full-stop gap.
+
+**Drift is a model limit, now from three directions.** (1) Prefill A/B at 50 s: the slow decay is NOT prefill-related (both values drift −1…−1.2 dB HF, +1.4–1.7 dB RMS, saturating ~20 s; the morning's −3 dB was a worse draw — depth varies per render). (2) Knob matrix at chunk scale (`scripts/probe-zonos3-drift-matrix.js`): cfg3 broke entirely (3 s render, early EOS), cfg2 darkens and ramps more, fmax-mid flattens HF but explodes the level ramp (+5.8 dB), fmax-hi decays worse. Nothing usable. (3) The engine's continuation machinery (LACI) needs alignment heads this server doesn't load (`laci_languages: []`). Zyphra's own issue #98 says the same: "30 seconds is the limit… the longer the generation the less it sounds like the clone."
+
+**So the seam itself is engineered quiet** (`server/chunk-seams.js`, new): per chunk — head trimmed to 40 ms before first speech (kills the breath/noise pre-roll), tail trimmed past a 120 ms guard, and a ±6 dB-capped, 2 s-smoothed gain curve holds the chunk at its **opening** speech level (pauses skipped, never amplified). Registry `chunk_seams: "smooth"` → adapter `smoothChunkSeams` → applied in `generateChunkedStream` (chunked path only; single requests untouched). Verified: `probe-chunk-seams.js` 6/6 (synthetic ramp+noise fixture); E2E logs `chunk seams smoothed {trimmedMs: 640/627}` and the seam region measures **−19.0…−19.4 dB flat** with no noise onset. Ear files: `logs/zonos3-eval/transient/e2e-seams-{EN,DE}.wav`.
+
+**Deliberately not corrected:** the HF tilt (1–3 dB, render-dependent) — needs a time-varying shelf, and level+noise dominate the audible break. That is the next lever if the seam still reads.
+
+### 2026-11-16 (evening) — The repeated "bright start" was the engine's silence prefill burst, not the model
+
+**Reported:** sentence chunking "just repeats the frequency reduction in every chunk, it always starts bright and gets less bright within a second or two… harder to listen to, always having this tonal transition at every sentence."
+
+**Measured at 0.25 s bins** (`scripts/probe-zonos3-transient.js`, new): the first quarter-second of a default request is a **quiet HF noise burst** — band ratio −2.3 dB, flatness 0.83 (noise), rms −38.7 (16 dB under speech). Dose-response: `silence_prefill_frames` 3 (engine default, 0.2 s) and 2 → burst; **1 and 0 → clean** (step 19.2 → 8.2 dB). `stream_decode: "whole"` bursts identically → not the prefix decoder; it is the codec-silence prefill's own decoded audio reaching the output. The engine's studio uses the default, so the studio's "slightly crisper start" is the same burst. CFG 2–3 and `condition_values.fmax` (both probed) do nothing against it.
+
+**Fix:** adapter sends `silence_prefill_frames: 0` on every request (extra_body overrides; clone-preview path too). The model then generates its own ~0.2–0.4 s soft pre-roll (renders slightly longer — breath, not noise). Residual early-second brightness is content: across initial phonemes /s/ −11 dB, /n/ −29, /t/ −21 (`_scratch` phoneme probe) — it tracks the phoneme.
+
+**Verified:** adapter probe 42/42 (its WAV-duration oracle needed the same prefill 0 in the oracle request, else the pre-roll delta read as a resample error — fixed); sentence-chunking 7/7; E2E EN+DE renders through nSpeech confirm the delivered PCM starts at speech shape (no noise-flatness bin). Ear files: `logs/zonos3-eval/transient/e2e-{EN,DE}-no-burst.wav`.
+
+### 2026-11-16 — Settled: the clone was band-limited, not the pipeline; don't raise the 24 kHz contract
+
+**User's listening report on three A/B files derived from ONE untouched engine render:** "all three start with more definition and become more muffled as it goes along". Since every file shares one source WAV, the dulling could only be in the engine's own output — which reframed the whole investigation.
+
+**Measured on that source (`ab-source-44k.wav`, 44.1 kHz, straight from the engine):** energy above 12 kHz is **0.000 % in every single one-second window, including the first**. Spectral centroid falls 570 → 409 Hz across 16.8 s (−28 %). So nSpeech's 24 kHz contract was never the cause of the muffling — the audio arriving at the adapter already had nothing above 12 kHz to discard.
+
+**The cause is the reference clip.** 99.9 % of its energy sits below these ceilings:
+
+| clip | centroid | 99.9 % below |
+|---|---|---|
+| `Melon_EN` (the voice the user tests) | 526 Hz | **8 538 Hz** |
+| `Melon.wav` original | 426 Hz | **7 992 Hz** |
+| `herrbasan-de` (clone) | 562 Hz | 10 749 Hz |
+| `Wolfgang` (shipped) | **1 122 Hz** | **13 532 Hz** |
+
+Melon's source is band-limited to ~8 kHz — telephone-grade. A voice clone cannot exceed its reference, so that voice is inherently dull, and the model reproduces it faithfully. The residual darkening over the request (−28 % centroid) is the model and matches everything else measured about per-request drift.
+
+**Decision: do not raise the PCM contract.** Even a shipped voice carries only 0.69 % of its energy above 12 kHz, and the clone in question carries 0.00 %. A day of work plumbing a 44.1 kHz path through `chunking.js`, `dialogue-audio.js` and `stt.js` would buy an inaudible delta. Recorded here so it is not re-proposed.
+
+**If a brighter clone is wanted:** re-clone from a wideband reference (44.1 kHz studio recording). `herrbasan-de` at 10.7 kHz is already better than Melon's 8 kHz.
+
+### 2026-11-15 (root cause) — the "bit-crush" was nSpeech's transcode, not Zonos3
+
+**User verdict:** "it degrades within seconds actually and the short chunks breaks apart sentences" — which killed the drift theory. Drift cannot show up in seconds, and the files I had measured were clean.
+
+**The fault was mine, in `server/transcode.js`.** The playback chain encoded for the browser with `libmp3lame -b:a 64k -ar 32000` and **`dynaudnorm=f=50:g=5:p=0.95:m=5:b=1`**. A 50 ms frame with a 5-frame gaussian is a fast gain rider: it chases the signal, compresses dynamics and then drives the encoder into clipping. Measured on one render whose *source* was clean:
+
+| chain | crest | HF% | peak | clipped |
+|---|---|---|---|---|
+| source PCM from the engine | 6.40 | 9.29 | 0.692 | **0** |
+| current 64k + `f=50:g=5` | **4.45** | 6.79 | **1.000** | **13** |
+| 64k, no dynaudnorm | 6.33 | 9.21 | 0.643 | 0 |
+| `f=500:g=31` p=0.85, 96k | 6.47 | 8.80 | 0.868 | 0 |
+
+So the model's audio was fine and the transcode was crushing it — on a schedule fast enough to read as "degrades within seconds", and reacting to level so it got worse as the voice pushed. It also explains why every model-side measurement I took looked healthy while the user heard damage: I was measuring the PCM, they were hearing the MP3.
+
+**Fixed:** `buildLoudnessFilter` now uses ffmpeg's own defaults (`f=500:g=31`) with the configured peak, and MP3 at **96k**. The peak target matters too — dynaudnorm aims at it but the encoder overshoots, so 0.95 still clipped one sample; `config.json`'s 0.80 has headroom. Verified end to end on the MP3 the dashboard receives: 192.6 s, **0 clipped samples**.
+
+**Chunking walked back to paragraph scale** (`maxChars` 250 → 1200, `chunk_silence_ms` 350 kept): the sentence-scale split was a reaction to a fault that turned out to be elsewhere, and it broke sentences apart. A 2 740-char passage now plans 3 chunks of ~1 100 chars. The measured in-request drift is real but slow and was never the loud symptom — this engine's `maxChars` is the knob if it ever becomes the loud one.
+
+**Method note, worth keeping:** the user's "within seconds" was the fact that refuted a whole line of investigation. A drift theory that predicts minutes cannot explain a seconds-scale symptom, and no amount of per-window analysis of the correct file would have found it — the defect was one process downstream of everything I measured.
+
+### 2026-11-15 (drift) — researched, and the answer is the engine's own sentence-per-request pattern
+
+**Still degraded after chunking at ~45 s**, and the user's next observation reframed it: "it degrades within 20 s to the max and then resets". A fixed short period does not fit a slow ramp, so the model of the fault was wrong.
+
+**Research, in the order it paid off:**
+
+1. **Zyphra's own Zonos v0.1, issue #98** — "30 seconds is the limit. no matter the nr of words", and "I did also notice with the longer generations the less it sounds like the clone. Which is why they probably limit it to 30 seconds." The family is *known* to lose voice fidelity across a long generation; the 30 s cap is deliberate.
+2. **Zonos3's own studio source says what the intended unit is.** `studio/src/state/lines.ts` — "a script split into lines… takes per line". `splitScript()` splits on line breaks **and sentence ends** (`/(?<=[.!?…])\s+(?=\S)/`); `renderLine()` sends *each line as its own `GenerateRequest`*; lines are assembled with `DEFAULT_GAP = 0.35` s. The author's unit is **one sentence per request** — not a 700-character block.
+3. **sglang's Zonos3 cookbook** confirms streaming PCM differs from non-streaming WAV even at the same seed, which explains the 216 s vs 194 s split seen earlier and means cross-mode comparisons are meaningless here.
+4. No ZONOS3-Mini issue or HF discussion reports it (searched both); PR #3 shows the soft limiter is applied on the HTTP path after gain, which is why limiter engagement had to be ruled out by measurement, not by reading.
+
+**Ruled out by measurement before accepting "model drift":** clipping inside 45 s (peaks ≤0.80 on the raw float stream), the output limiter (`%` samples above 0.85 was 0.00 throughout), DC offset (mean ±0.00005), noise floor in pauses (erratic, not rising), and all three decode modes — prefix with k=1, prefix with complete frames, and whole-at-EOS are **identical**, so the decoder is not implicated. Both backends agree, so it is not bf16.
+
+**Changed:** `maxChars` 4000 → 250 (one to three sentences) and this engine's default `extra_body` now carries `chunk_silence_ms: 350`, matching the studio's gap instead of nSpeech's 1 s default. A 2 740-char German passage now plans **16 chunks of 78–248 chars**; the level spread across the whole 190 s is 1.97× with no monotonic ramp, crest factor holds 4.1–7.8 (was compressed to 3.0–3.2), and clipping is **0 samples** (was 2–3).
+
+**Listening copies:** `logs/zonos3-eval/sentence-chunked.{wav,mp3}`, plus `melon-en-long.{wav,mp3}` for Melon_EN, so the model can be judged outside the browser player.
+
+### 2026-11-15 (final) — Zonos3 drifts within a request; chunking is the only fix
+
+**Reported:** "the voice sounds partially distorted after a while and it gets worse over time" — then, decisively, "then eventually the new chunks makes it clear again... almost like a bit-crushed after 2 minutes."
+
+> **Superseded by the entry above.** The diagnosis below (per-request drift, chunk as the fix) was right in kind but the chunk size was wrong: 700 characters is still far above the engine's intended sentence-per-request unit, which is why the degradation remained audible. The 4000 → 700 change here was a step, not the answer.
+
+**Measured, on both backends, and it is the checkpoint.** RMS climbs steadily inside a single request and never recovers: 0.057 → 0.215 over 194 s on CUDA, and the *same* ×1.8–2.1 ramp on the fp32 CPU build, so it is not bf16 or the Q4_0 experts. Spectral flatness rises with it (0.0020 → 0.0053), and past ~2 minutes peaks reach full scale and hard-clip — that clipping is the "bit-crushed" edge.
+
+**Nothing in the engine removes it.** All four candidates tested on identical text and seed:
+
+| control | ramp (first→last window) |
+|---|---|
+| baseline | ×1.82 |
+| `speaker_cfg_scale: 1.5` | ×2.12 |
+| `speaker_cfg_scale: 2.5` | ×1.58 |
+| `condition_values.loudness: -18` / `-24` | ×1.57 / ×1.51 |
+| `headroom_db: 12` | ×1.82 (attenuates only) |
+
+CFG at 2.5 helps most and still does not fix it. **Every request starts at the same level**, which is why the user's own observation is the fix: the drift is *per request*, so a chunk boundary resets it.
+
+**Fixed by chunking shorter.** `maxChars` for this engine went 4000 → 700 (≈45 s at the measured 15 chars/s), inside the window the ear calls clean. Verified: a 2 740-char text now plans 5 chunks (589/538/498/571/520), the level sawtooths back down at each seam, and the clipped-sample count dropped to **0** from 2–3. Cost is a 15 ms fade plus a 1 s gap per seam — a one-number change if the seams ever outweigh the drift.
+
+**Ruled out along the way** (worth knowing before blaming the pipeline again): the streaming s16 conversion does not clip inside 45 s (peaks ≤0.80 on the f32 stream, zero samples above full scale); there is no DC offset (mean ±0.00005); the CUDA and CPU builds agree on the ramp. nSpeech's output sits ~1.6× higher in RMS than the engine's own WAV at equal peaks — that is the 44.1→24 kHz contract dropping 12–22 kHz sibilance and rebalancing the bands, not a gain stage.
+
+**Also found, unrelated and pre-existing:** `response_format: "wav"` returns **headerless s16le PCM**, not a RIFF container — the same class as the documented `flac` case (advertised, not implemented). A client asking for WAV gets raw PCM it cannot open by extension. Not fixed here.
+
+### 2026-11-15 (late) — Zonos3 controls rebuilt as sliders, and it was the engine's own control layer that was missing
+
+**Asked:** "the delivery controls are not very well implemented can you make these sliders." The old UI was a JSON textarea, and the complaint was correct — worse, the shape was wrong in a way that only reading the engine would reveal.
+
+**The 65 directions are not the interface.** `GET /v2/controls` also returns a **`ui` block**: 25 controls in six groups (`who`, `accent`, `texture`, `room`, `delivery`, `mood`), each with a label, a bipolar/unipolar type, pole names, a `range`, a *safe* sub-range, a `collapse` threshold, a measured `identity` curve and — the best part — a measured `effect` string ("±2 flips the gender of every release voice; identity drops to ~0.5"). Above the primitives sits this layer; asking a user to hand-write doses was asking them to compile it themselves.
+
+**The compile rule, read from the studio** (`studio/src/state/engine.ts`), not guessed: `v > 0 → map["+"] × v`, `v < 0 → map["-"] × |v|`, `span_only` drops out of whole-line requests, and `ui.request_defaults` is `{speaker_mode: "embedding", stream_decode: "prefix"}`. The page reimplements exactly that.
+
+**New: `GET /v1/controls?engine=<name>`** (`server/api/controls.js`) — a passthrough of the engine's own catalogue, 501 `controls_not_supported` for engines without one. The dashboard builds its tabs, labels, ranges, steps, safe zones and preset dropdown entirely from it, so the UI cannot drift from what the engine supports.
+
+**The UI** (`web/pages/zonos3/generate.html`): a pill-tab row for the six groups, sliders with a live value badge, pole labels (`masculine ← → feminine`), the safe zone, and the engine's measured effect text. Double-click resets one slider, "Clear all" resets the set, and the eight shipped presets (`Gravelly old man`, `BBC newsreader`, …) load a whole cast of values at once. Values outside the safe zone, or past `collapse`, turn red. A status line reports "N directions active across M sets" so a user can see a control took effect without listening.
+
+**Two real bugs found while verifying, both fixed:**
+
+1. **Raw-space controls were inert.** `who`, `texture`, `room` and `accents_*` move the speaker embedding and only exist in `speaker_mode: "embedding"`; the engine's default is `reference`. The adapter now sends `speaker_mode: "embedding"` **only when controls are present** — the engine's own default for controlled requests — so unsteered renders keep the exact sound that was already judged good. Verified: `texture.deep: 3` on an explicit voice returned 3.852 s of audio.
+2. **Shipped voices vanished from the dropdown.** `voice-cache` stored the empty catalogue produced *before* the engine was resident, and nothing refreshed it (a binary engine has no disk state to scan). Two targeted fixes: never overwrite a non-empty voice list with an empty one, and for a `kind: "binary"` engine refresh inline whenever it is resident. The page also lists voices *after* the catalogue call, since that call is what makes the engine resident. Verified: the dropdown now shows 4 clones + Liesel + Wolfgang.
+
+**One error message was misleading, so the adapter translates it.** With no speaker selected, a raw control fails with "…need speaker_mode=embedding" — true but not the cause. nSpeech answers `400 voice_required_for_controls` naming the real fix, and the panel says the same thing, because "Engine default" is not a speaker and there is no embedding to move.
+
+**Docs:** `docs/providers/zonos3.md` §5 rewritten around the two layers, the compile rule, the raw-space/voice constraint and the mode switch; `API_REFERENCE.md` gained the route.
+
+### 2026-11-15 (night) — Zonos3 Phase 1 integrated: a binary engine, the first of its kind
+
+**Asked:** "How hard would it be to integrate it with all its features available in the dashboard so I can play around with it." Phase 1 = the engine in the switcher, `/v1/audio/speech` working, voices listed, a generate page. Built and verified; the remaining phases are scoped, not started.
+
+**The structural change: nSpeech now has a second engine *kind*.** Every entry in `registry.json` was `venv_python` + `worker_module`; Zonos3 is a C++ process, so `kind: "binary"` was added. `registry.js` merges the launch spec from `config.json` `engines.<name>` (paths are per-machine and the build sits outside the repo, unlike every committed relative venv path), and `venvExists()` reports the executable instead of a venv so `getWorker()` keeps its single 503 path. `manager.js` picks the class on `entry.kind`; everything else is unchanged, and the four probes that cover that surface (`probe-engine-split`, `probe-voice-validation`, `probe-chunk-gate`, `probe-empty-audio`) all still pass — the refactor cost no behaviour.
+
+**`server/engine/zonos3.js` extends `WorkerProcess` rather than duplicating it.** Spawn bookkeeping, crash detection, log fan-in, the stall-guarded `relay()`, the in-flight counter and the process-tree kill are shared with every Python engine; only three things are overridden:
+
+1. **No port file, no `/health`** — the binary takes `--port` and only answers `/v2/capabilities` once backbone and decoder are loaded, which makes it a genuine readiness signal rather than a liveness one.
+2. **PCM is float32 44.1 kHz**, and nSpeech's contract is s16le 24 kHz mono *hardcoded* in `chunking.js`, `dialogue-audio.js` and `stt.js`. ffmpeg is interposed on the stream, so first-audio stays progressive. Verified against the engine's own WAV output: durations agree within 5 %.
+3. **`language` is never allowed to default.** It is taken from `extra_body.language`, else `engines.zonos3.default_language`, else a `400 language_required` naming the field — because the engine's own default is `en_us`, which is exactly the "numbers in English" bug.
+
+**`--max 6000` closes the truncation trap at the source.** The 2000-frame default (133 s) truncates silently; the adapter now starts the engine past it (~400 s budget) and chunks at `maxChars: 4000` (~267 s), so no request can reach the ceiling.
+
+**New: `scripts/probe-zonos3-adapter.js` — 42 checks, all pass, against the real binary.** Registry wiring (kind, path, port, default language, `--max`, `maxChars`); the language guard firing *before* any spawn; cold start 1.0–1.6 s on the configured port; voices with ids/names/categories and both German defaults; the PCM contract (even byte count, plausible duration, audible unclipped samples); **the resample verified against the engine's own WAV** rather than a guessed ratio; the default-language fallback; the full clone → list → render → delete cycle; a path-traversal voice name refused; and `mixVoices` still a typed 501. Clean shutdown, `isAlive()` false, port released.
+
+**Cloning is wired, and it is stateless.** First cut answered `501 cloning_not_wired`, which was the wrong call — it is the feature that matters. Three facts, found by probing rather than reading, decided the design:
+
+- This checkpoint's `speaker_mode_default` is **`reference`**, which needs `zac-encoder.gguf` + `ssl-teacher.gguf` (5.5 GB, not shipped) and 400s without them.
+- Inline `speaker_embedding_base64` is **refused outright** — "this checkpoint conditions on raw reference audio and does not accept speaker embedding files".
+- `speaker_mode: "embedding"` with an inline **clip** works from `spk-encoder.gguf` alone (43 MB), and the engine caches the encode: three identical requests each took ~1.27 s.
+
+So nSpeech stores the reference clip (`venv/zonos3/voices/<name>.<ext>`, extension sniffed from magic bytes) and sends it inline per request — the Voxtral pattern, and stateless in the way that matters: no engine session to keep alive, nothing lost on restart, no TTL. `cloneVoice` **validates by rendering before storing**, so a clip the engine cannot condition on fails while the caller is present. `previewVoice` returns a PCM stream for the existing transcoders; `deleteVoice` unlinks and 404s when absent. `prompt_text` is accepted and ignored — this engine has no transcript concept, which is the honest difference from F5, stated on the page instead of offered as a dead field.
+
+**Dashboard, rebuilt on the house pattern after a fair complaint.** The first pages invented a layout; they now follow F5-TTS. `voices.html` is the standard **Clone Voice** card (reference file, name, test phrase, Preview, Save Voice) over a **Cloned / Shipped** tab pair with per-row Play and Delete. `generate.html` follows the same order as every other engine page (voice, text, arena sample, language, engine-specific controls, seed, batch, cleaning, Generate). Both verified rendering in the integrated browser; the sidebar now shows the Zonos3 group with Generate and Voices.
+
+**Verified live after restarting through nPM** (`POST :9333/api/services/nspeech/restart`, granted standing permission the same day): `/v1/voices/clone?engine=zonos3` with `herrbasan-de.wav` returned `{"voice_id":"herrbasan","voice_type":"cloned","clone_time_ms":1431}` in 2.5 s wall; `/v1/voices?engine=zonos3` then listed both shipped German voices plus `herrbasan`; `/v1/audio/speech` with that clone returned 122,976 bytes of MP3 (15.372 s) in 1.8 s wall, and the ASR round trip matched **word for word**, including "3. November 2026". In the browser: the Clone Voice card, the Cloned tab with `herrbasan` + Play/Delete, the Shipped tab with Liesel and Wolfgang, and the generate page's voice list showing `herrbasan (cloned)` alongside both shipped voices. Clone validation costs ~1.4 s, so a bad clip fails at save time rather than at first render.
+
+**Not wired, and typed rather than faked:** `mixVoices` → `501 blend_not_wired`. Speech editing and `/v2/phonemize` are out of scope (Python worker + FuseAlign + 4 GB LoRA; private lexicon).
+
+**`install.py` deliberately untouched.** Every other engine installs with pip into a venv; this one needs CMake + Ninja + MSVC + rustup (+ CUDA) to build from source, which is a heavier dependency than anything in the project. Phase 1 points at an existing build via `config.json`; automating the build is a decision, not a chore.
+
+**Dashboard.** `web/pages/zonos3/{generate,voices}.html` (both, because the nav always links both), and a `zonos3` entry in the `ENGINES` map — see the house-pattern rebuild above.
+
+**Docs:** `docs/providers/zonos3.md` written (architecture, the language trap with its byte-level proof, the full 65-direction control table, the cloning contract, the limits, and our measurements attributed with the date); engine rows added to `documentation/API_REFERENCE.md` and `nSpeech_Spec.md` §3.1; provider-doc table updated.
+
+**Restart required:** registry, adapter, manager, config loader and the voice cache are all server-side. The pages are static and already live.
+
+### 2026-11-15 (evening) — Zonos3 numbers were English; one missing request field, proven to byte level
+
+**User verdict on the trial:** "German is OK, wolfgang and the cloned voice being the best. It has troubles with numbers and date (speaking them in english)." Performance judged promising (2.4× RT on CPU).
+
+**The defect was mine, not the model's.** `GenerateRequest.language` defaults to **`en_us`**, and that field is the selector for the in-process Rust text normaliser (`resolve_language` → `gr.language` → `normalize_text` → `TTSTextNormalizer`). Every test in the trial omitted it, so `3.`, `2026` and `40` were expanded by the **English** grammar and then spoken by a German voice. Nothing in the model was broken.
+
+**Proven at byte level, not inferred** (`servers/ggml/src/server/generate.cpp:127`, `:382`, `:478`):
+- `40` with `language: "de"` → 0.867 s, 76 484 bytes, sha `1D7EA4968F6DF803`
+- `vierzig` with `language: "de"` → **identical bytes, identical sha**
+- `40` with `language: "en_us"` → 0.600 s, sha `FF0859…` (*forty*)
+- Two identical `de` requests → byte-identical, so **CPU output is deterministic for a fixed seed**
+
+Same text, `de` vs `en_us`: 9.73 s vs 7.87 s of audio — the German number expansion is materially longer ("zweitausendsechsundzwanzig" against "twenty twenty-six"). English-forced ASR on the German clone render heard the year as "2006 and 20", which is what a long German compound does to an English model.
+
+**Architectural consequence for the adapter.** `gr.language` feeds *only* text normalisation, the LACI alignment-head lookup and the short-text prompt — never acoustic conditioning. The 43 languages come from the text itself. So `language` is a **text-processing selector that must be sent explicitly**, and its default is a silent trap of the same shape as the 2026-09-01 F5 defaults pin: a field left unset does not mean "detect", it means "English". nSpeech has an EN/DE detector; Zonos needs 43 languages, so either the adapter requires an explicit language or the detector has to grow before this engine is trustworthy.
+
+**My verification was blind here and the user's ears were not.** `40` transcribes as `40` under both German and English ASR, so a WER round-trip cannot distinguish *vierzig* from *forty*. The numeral claim in the trial entry above was wrong for exactly this reason and has been amended. Numbers and dates are a category that needs either an ear or audio comparison against an explicit-word control — not transcription.
+
+**Corrected renders** with `language: "de"`, in `logs/zonos3-eval/fix/`: Wolfgang and Liesel on the numerals passage, the `herrbasan-de` clone on the same passage, and the date sentence. Clone render was 1.64× RT on that run because the speaker encoder is re-encoded once per server process.
+
+### 2026-11-15 (later) — ZONOS3-Mini built and run on Windows: it works, and it has one silent-truncation trap
+
+**Asked:** "Try Zonos3 out." Done end to end on BADKID — built, rendered, cloned, streamed, steered, measured on both backends.
+
+**There are no prebuilt binaries** (the repo has zero releases), so the ggml runtime was built from source. That worked on Windows without patching anything: CMake 4.3.1 + Ninja + MSVC 14.44, CUDA 13.2, three submodules (`servers/ggml/ggml`, `third_party/zyphra-textnorm`, `third_party/fusealign-multilingual`). The Rust text normaliser compiles as part of the CMake build, so rustup is mandatory. Two builds: CPU (`build/`) and CUDA sm89 (`build-cuda/`), ~265 targets each. **No Python is needed at runtime** — weights come as GGUF straight from HF.
+
+**Model set that matters:** `backbone-ptq.gguf` 632 MB + `zac-keep2.gguf` 431 MB + `spk-encoder.gguf` 43 MB + `steer.gguf` 0.2 MB + the German voices = **1.1 GB total**. The 9 GB figure in the README is the CUDA/PyTorch path with the full-size decoder; the ggml path is a tenth of that. `--gpu` is required even in the CUDA build — the default backend is CPU everywhere except Apple Silicon, so a CUDA build started without it silently runs on CPU (`backend = CPU` in the startup line is the tell).
+
+**German is real, and it verifies.** Round-tripped through nSpeech's own faster-whisper: 39/41 and 40/41 words for both shipped German voices (`Liesel` `default_09d206a5b067ae71`, `Wolfgang` `default_ec650ef042ed1f14`). Umlauts and ß are correct — "Straße", "öffnete", "hörte", "Über" all came back right. **The numeral claim in this paragraph was wrong and is corrected by the entry above it:** ASR writes `40` whether it was spoken as *vierzig* or *forty*, so that check could not see the defect. Numerals and dates were in fact spoken **in English** on every render, because the requests omitted `language` (which defaults to `en_us`). The only other miss is the invented proper noun "Zonos" → "Sonos".
+
+**Cloning needs no transcript, and that is the structural win over F5.** `herrbasan-de.wav` (54 s, the Voxtral clone reference) went in as `speaker_audio_base64` with `speaker_mode: embedding`; the output transcribed **word for word, 100 %** on the first try. No `.f5tts.txt` sidecar, no auto-transcribe, no 12 s trim, no silence-boundary search. Speaker encoding is a one-time cost (first render dropped to 1.02× RT, then back to 2.5×).
+
+| measurement | CPU (5950X) | CUDA (4090) |
+|---|---|---|
+| 1 369-char German passage | 91.2 s audio in 37.8 s = **2.41× RT** | 98.8 s in 20.3 s = **4.86× RT** |
+| short clip | ~2.2–3.1× RT | — |
+| first audio, streamed | **411 ms** (197 chunks) | — |
+| footprint | 1 782 MB working set | **~0.7–0.9 GB VRAM** (total-used delta; per-process is N/A under WDDM, and the co-resident LLM drifts by >1 GB, so treat as approximate) |
+
+Same seed on the two backends produced 91.2 s vs 98.8 s of audio — the quantised CUDA and CPU paths diverge in the sampling trajectory, so **output is not byte-stable across backends**.
+
+**The trap: it truncates silently at `max_tokens = 2000`.** That is 133.3 s at 15 Hz. A 2 740-char text rendered 132.73 s of audio, returned **HTTP 200 with a valid WAV**, and simply never spoke the second half — the tail transcription ends mid-word. No error, no warning, no header. This is the class of defect this project has been bitten by before, and it means the chunk gate cannot be char-based guesswork: the frame budget must be derived from the request's own limit, or the server started with a higher `--max` (context is 32 768 positions, so `--max` can go far beyond 2 000).
+
+**Steering is the capability nothing else in nSpeech has.** 65 directions across `identity`, `pitch`, 8 English + 7 L1 accents (including `accents_l1.deu`), `texture`, `room`, `delivery` (whisper/loud/tempo/pitch/conversational), `expressive`, `disfluency`, `mood` (valence/arousal/dominance/loudness/tempo/clarity/articulation), 24 named emotions and `emphasis_nv_nodur`. Wire format is a plain map: `controls: {"emotions.angry": 4.0}`. Five variants on one sentence all moved the audio measurably — whisper +25 % length, `delivery.tempo` 3.0 −31 %. Whether they *sound* right is an ear call, not a measurement.
+
+**Two API-shape facts worth keeping.** The schema is strict and fails loud: an unknown field is a 422 naming it, and `format: "wav"` without `stream: false` is a 400. `/v2/generate` takes `text` + `speaker_embedding_id`; `voice` and `input` are *not* fields there (`voice` is the `/v1/audio/speech` spelling). Getting this wrong costs a round trip each time.
+
+**Integration shape — it is not a worker engine.** Zonos3 is a C++ HTTP server exposing OpenAI-compatible `/v1/audio/speech` plus `/v2/*`, PCM streaming, and a speaker list. So it plugs into nSpeech the way a *cloud provider at 127.0.0.1* does — a Node-side adapter with a managed local process — not as a Python venv + `requirements/` entry + worker. That is a genuinely different integration path from every local engine so far, and worth deciding deliberately rather than by habit.
+
+**Harness pitfall that cost a cycle (and would have produced a false verdict).** PowerShell 5.1 reads a `.ps1` as ANSI, so German literals inside a script became `hÃ¶rte` before ever reaching the model — the first renders were of mangled text and transcribed as "hierte die Strahliote". Every test in this session therefore drives `curl.exe --data @body.json` with bodies written as UTF-8-no-BOM by a file writer, never by a script literal.
+
+**Incidental, pre-existing:** nSpeech's own STT aborts on ~91 s of audio (`api_error` / `stream_aborted`); transcribing a 32 s slice of the same file works. Not caused by this work, and not fixed here.
+
+**Files:** checkout and both builds at `D:\DEV\zonos3-trial\ZONOS3-Mini\servers\ggml` (`build\` CPU, `build-cuda\` GPU); 15 ear-test WAVs in `logs/zonos3-eval/` — German defaults, the clone, the stream, long-form, the truncated over-cap case, and the five steering variants. Studio UI is the server's own at `http://127.0.0.1:1919/studio`.
+
+### 2026-11-15 — Three candidates reviewed: ZONOS3-Mini is a TTS engine, the other two are a different product
+
+**Asked:** review ZONOS3-Mini, Haru 4B and sophon-realtime as possible additions. Everything below is from the blog post, the HF model cards and the GitHub READMEs — nothing installed, nothing probed, no ear test.
+
+**ZONOS3-Mini — the only genuine TTS engine of the three, and the strongest candidate since F5.** 800M total / ~100M active sparse MoE (latent MoE, 64 experts, top-2), 11 layers of Gated DeltaNet mixed with global attention, 15 Hz dual-codec frames rendered by a causal iSTFT head to **44.1 kHz**. Apache-2.0 weights, MIT runtimes. It is also the exact shape nSpeech's relay already speaks:
+
+- **OpenAI-compatible by design** — `/v1/audio/speech` with `response_format: pcm|wav` and `stream: true`, `GET /v2/speakers` for the voice list, plus a native `/v2/generate`. A raw clip goes in as `speaker_audio_base64`; a stored voice is a speaker id.
+- **Cloning without a transcript.** Two modes: clip-in-context (more natural, does not copy prosody exactly) and a 192-d MECT-B2 speaker embedding (does copy). That deletes the whole F5 clone apparatus — no `.f5tts.txt` sidecar, no auto-transcribe, no 12 s trim, no silence-boundary search.
+- **43 languages including German**, with NeMo text normalisation covering German specifically. Two German default voices ship: `Liesel` and `Wolfgang`.
+- **Delivery steering nothing in nSpeech can match** — emotion axes, pace, projection, liveliness, loudness, whisper targeted at a *word span*, plus voice design on age / gender / accent / texture, at utterance and word level. Every other engine here exposes at most one emotion field.
+- **Speed is not F5's problem.** 80 ms median TTFA at 8 concurrent and 457 s of audio per second peak on an H100; <570 ms in-browser on a Pixel 9.
+
+**Two risks, neither settled by reading.** (1) *The backends are Linux-first.* The CUDA server is Mini-SGLang with TileLang GDN kernels, stated tested on H100 only, and the weights are ~9 GB on disk. The Windows-relevant path is the **C++/ggml server** (CPU, CUDA, Metal, Vulkan; no Python at runtime) — unverified on Windows, and its CMake build compiles the text normaliser's Rust C library, so it needs rustup. (2) *Quality is vendor-benchmarked.* It ranks first among open models on Zyphra's own ZTTS2 index, ahead of Fish S2 Pro and MOSS, and the German question is an ear test, not a table. Inference VRAM is unmeasured in this entry; the trial above measured it at ~0.7–0.9 GB on the CUDA backend, well inside the budget.
+
+**Second angle worth noting:** the ggml server is CPU-capable. This is the only candidate that could take Supertonic's role — always-resident CPU workhorse — *and* bring cloning, which Supertonic will never have.
+
+**Haru 4B — not an engine, and it says so.** A full-duplex end-to-end S2S model: Qwen3.5-4B backbone, VibeVoice codec, 7.5 Hz frames, user audio + model audio + model text summed into one LM position every 133 ms. Apache-2.0 weights. **~12 GB VRAM** — more than the entire TTS budget, so it would evict F5 and cannot coexist with it. Its interface is a frame loop (`session.step(user_audio)` → `frame.audio`), not `/v1/audio/speech`; there is no seam to put it behind the relay. It also declares itself a **pretrained research base model, not instruction-tuned** — "not a reliable source of facts and does not follow instructions". Verdict: no action. It is a voice-assistant product, not a TTS engine, and this box cannot hold it.
+
+**Sophon-Realtime — disqualified by hardware, not by quality.** A 32B brain behind three builds; Tag and E2E want **1 × 80 GB**, Flash needs 32 GB at 4-bit, MLX wants a 36 GB+ Mac. BADKID is 24 GB with 12 GB going to Gemma. It speaks the **OpenAI Realtime** protocol over WebSocket, so it is not even the same endpoint family. Apache-2.0 code and weights, German "ready for conversation" at 80–92 % of basic questions, zero-shot cloning from 3–10 s. Verdict: parked. The one usable piece is the hosted trial (3 hours free) if a Realtime / voice-assistant mode is ever wanted — it needs no local GPU.
+
+**Next step, now taken:** the ggml variant was built on Windows the same day and run on both backends — see the entry above for measurements, the cloning result, and the silent-truncation limit.
+
+### 2026-11-08 — Consent wording cannot be sidestepped; German statement wired in
+
+**Asked:** "Does the consent text need to be the exact wording or can we sidestep this by giving it the transcript of the audio file?" then "will they ban me if that side-stepping is detected?", then "it would probably not work with my voices. They are voice designs (created with elevenlabs) but they are synthetic."
+
+**Three answers, one shape.** (1) No transcript field exists — `consent_transcript`, `transcript`, `consent_phrase` and `consent_audio.transcript` all return `400 Unknown parameter`; the audio is the evidence. (2) Nothing to be banned for, because the request never passes validation; fabrication of the *recording* is the only real bypass and that is what SynthID/watermark rejection and same-speaker verification exist to catch. (3) **Replication cannot port a synthetic voice, and that is a category difference, not a technicality:** it reproduces a real person who can consent. An ElevenLabs design has no human behind it, so rendering it to supply as `source_audio` produces exactly the audio Google rejects — and a synthesised consent line would be a model asserting consent on someone's behalf.
+
+**The two routes that do work**, now stated where the user meets them:
+- **invented persona** → Voice design, describing the same character in prose. That is the direct analogue of ElevenLabs Voice Design, and nSpeech exposes it (`POST /v1/voices/design`). No audio, no consent, no cap on "does a human exist".
+- **real speaker** → replication. David already has real recordings (`voices/mistral/herrbasan-*.wav`); the only missing piece is 15 seconds of him reading the German statement.
+
+**Built the honest route properly.** `CONSENT_PHRASES` carries **10 locales verbatim** from Google's table (`de-DE` default, plus en-US/en-GB/fr-FR/es-ES/it-IT/nl-NL/pl-PL/pt-BR/ru-RU); the `consent_audio_required` error names the locales and prints the default statement. `GET /v1/voices/consent-phrases?engine=gemini` serves the same table so the dashboard holds no second copy — a character off and verification fails with nothing useful. The voice page gained a **consent-language selector** with copy-to-clipboard, and the Replicate card now says in the UI that synthetic audio — including another provider's renders — will not pass, with a pointer to Design.
+
+**Docs:** `docs/providers/gemini.md` §2.3 gained the exact-wording rule, the no-transcript finding, the synthetic-voice exclusion, and Google's "same microphone, same room, both clips" best practice.
+
+**Verified:** `probe-gemini-adapter.js` **26 checks, all pass**; `probe-voice-routes.js` **9 routes**; the page renders with the consent statement loading from the server (currently "unavailable — the server needs a restart", which is accurate).
+
+**Restart required** for the adapter and the new route.
+
+### 2026-11-08 — Gemini voice design, replication and the library wired up + dashboard
+
+**Asked:** "Once you finished allowing for the new functionality, please integrate the features into the dashboard." The earlier entry ended with three voice features unbuilt and one decision open (`store: true` vs `store: false`). Answered by building both and letting the caller choose per voice.
+
+**What was verified first, because it changed the design** (`scripts/probe-gemini-voice-lifecycle.js`, new):
+
+| step | result |
+|---|---|
+| design create | `voice_u8vmonfq8gnj`, `type: prompted`, **`sample_audio` = 3.1 MB WAV** returned free |
+| listing | appears under `GET /v1beta/voices?type=prompted` |
+| synthesis | 1.52 s of audio with the new id — the whole point |
+| delete | `DELETE /v1beta/voices/{id}` → 200, gone from the listing |
+| replication payload | real human clip accepted as `source_audio`; next error is `consent_audio data is empty` — **field names confirmed** |
+| wrong field name | `prompted.prompt` → `400 "Unknown parameter 'prompt' at 'voice.prompted'"`, so the field is **`prompted.input`** |
+
+**Built (`server/cloud/gemini.js`).** `supports_cloning` + `requires_consent_audio`; `cloneVoice` (replicated, both clips, mime sniffed from magic bytes, `store` honoured from the multipart string); `designVoice` (`prompted.input`, optional `base_voice` = remixing, forwards the free `sample_audio` as a data URI); `deleteVoice` (only `voice_...`; `voicekey_...` and studio names are refused **by name**, not by a generic 400); `listVoices` now merges the project's custom voices ahead of the studio 30; new `listLibrary(filters)` for the 2 114-voice Extended Library. Nothing is written to disk — these are remote resources, unlike the Mistral/F5 clone store.
+
+**Two deliberate refusals, both typed so a client can act:**
+- `previewVoice` → **`501 preview_not_supported`**. A preview would have to create a real voice resource, and a `store: false` key **cannot be deleted** — it survives its 7-day TTL. Creating and previewing from the list is the workflow; a designed voice also returns a sample.
+- `mixVoices` → `400`, pointing at `base_voice` (Gemini remixes by design, it does not blend).
+
+**Routes (`server/api/voices.js`).** The clone handler now forwards `consent_audio`, `store` and `description` — engines that take no second clip ignore it. Two new routes: `POST /v1/voices/design` (JSON, `501 design_not_supported` elsewhere) and `GET /v1/voices/library` (filters `language`/`region`/`accent`/`gender`/`persona`/`context`/`page_size`/`page_token`, `501 library_not_supported` elsewhere). The library is a separate route on purpose: 2 114 voices merged into `/v1/voices` would bury the studio 30, and the filters are the value.
+
+**Dashboard (`web/pages/gemini/voices.html`, rewritten).** Five cards: **Design a voice** (description, name, language, gender, optional base voice, store toggle → creates and plays the returned sample), **Replicate a voice** (source clip + consent clip uploads, with the consent sentence shown read-only and a copy button — the human has to record it, and the page says so), **Custom voices** (live from the provider, with expiry where present, preview and delete), **Voice library** (language/accent/gender filters, paginated results, per-voice preview and "Use as base" which drops the id into the design card), and the existing **presets** card. Nav untouched: the dashboard nav is Generate + Voices per engine, so the library lives inside the voices page rather than as a third entry.
+
+**Verified:** `node scripts/probe-gemini-adapter.js` — **25 checks, all pass** (added: consent refusal naming the sentence, non-audio refusal, the exact replicated body with both mime types, `store=false`, `prompted.input` and `base_voice`, `voicekey_`/prebuilt delete refusals, `previewVoice` 501, `listVoices` merge and its degrade-with-a-warning path, `listLibrary` query mapping). `node scripts/probe-voice-routes.js` (new) — all 8 voice routes register, no duplicate method+path, so the restart cannot fail on a collision. `probe-gemini-live.js` still passes. The page was driven in the integrated browser: renders all five cards, 30 studio voices load into both selectors, presets list intact, no console errors.
+
+**Not verified end to end, and cannot be by me:** the replication *create* call. It needs two genuine recordings of the same adult speaker — Google rejects synthetic and SynthID-watermarked input — and the consent clip does not exist until someone records it. The payload is confirmed up to the point the provider asks for that clip, and the formatting work happens in the browser, where the human is.
+
+**Restart required:** the adapter and the two new routes are server-side. The page is static and already live.
+
+### 2026-11-08 — Gemini 3.8 TTS integrated; voice replication exists but is not wired
+
+**Asked:** "can you check if we support the latest models and features of gemini" (linking `aistudio.google.com/docs/speech-generation`), then "I think there is something like voice cloning now .. 'voice replication'".
+
+**Both suspicions were right.** nSpeech advertised one model, `gemini-3.1-flash-tts-preview`, and had no voice management at all. Google now ships **Gemini 3.8 Flash TTS** (`gemini-3.8-flash-tts`) and **3.8 Flash-Lite TTS**, plus three ways to create a voice: **Voice design** (from a description), **Voice replication** (from recordings), **Voice remixing** (an existing `voice_...` as base), all via `POST /v1beta/voices`.
+
+**Measured before touching anything** (`scripts/probe-gemini-models.js`, `-stream-deltas.js`, `-voices-live.js`, all new):
+
+| fact | evidence |
+|---|---|
+| Both 3.8 models exist, 8 192 in / 16 384 out tokens | `GET /v1beta/models` |
+| `GET /v1beta/voices` returns **2 114 prebuilt** voices with `language_code`, `region_code`, `accent`, `persona`, `description` | paginated live listing |
+| Voice replication is callable on this project | `POST /v1beta/voices` → `400 "source_audio data is empty."` — a **payload** error, not a tier/permission one |
+| Streaming deltas are `audio/l16` on **every** model incl. 3.8 | 32–91 `step.delta` blocks per render |
+| **Unary 3.8 returns `audio/wav` with a RIFF header** | `mime_type: audio/wav`, body starts `RIFF` — our extractor pushed bytes raw |
+| 3.1 **rejects** `speech_metadata` and rejects `mime_type: audio/l16` | `400 "Speech metadata is not supported for this model."` / `"Audio MIME type AUDIO_L16 is not supported"` |
+| Library ids are lowercase (`achernar`) where the studio list capitalises (`Achernar`); **both synthesise** | live render of each |
+| unknown `voice_...` → `404 "The voice was not found or the caller does not have permission to access it."` | live |
+
+**Two bugs that would have shipped the moment 3.8 was registered.** Both were verified by measurement, not inference:
+
+1. **The transcript is spoken literally.** `isStreamingModel` was `includes('3.1-flash-tts')`, so 3.8 would have taken the *batch* path and been sent the legacy `instructions + "Say: text"` prompt. On 3.8 that prompt is read aloud: `"Say: Hello there."` renders 1.64 s against 1.28 s for `"Hello there."`, and a director's note before it renders 3.48 s — 2.7×. 3.8 also rejects `speech_metadata`, so style has nowhere to go on 3.1 but *must* move there on 3.8.
+2. **The unary WAV header would land in the PCM pipe.** Our `_extractPcmFromResponse` accepted any `audio/*` and pushed the bytes; on 3.8 that is a full RIFF container, so every non-streaming render would start with `RIFF` bytes interpreted as audio.
+
+**Built** (`server/cloud/gemini.js`): a probed `MODEL_CAPS` table (per model: `speechMetadata`, `transcriptOnly`, `l16Unary`, `streaming`) with a generation-prefix fallback that warns rather than guessing; `buildInput()` exporting two prompt shapes — 3.8 verbatim transcript + `speech_metadata.style`, pre-3.8 the untouched director's-notes prompt — with `EMOTION_STYLES` (natural-language) beside the legacy `EMOTION_TAGS`; `response_format.mime_type: audio/l16` on the unary path wherever the model accepts it; the streaming gate now reads `caps.streaming`; `_extractPcmFromResponse` **fails loudly** on a non-`audio/l16` part instead of corrupting the pipe. Registry: both 3.8 models added, **`gemini-3.8-flash-tts` is the default**, 3.1 kept selectable, and `gemini_3_1_flash_tts*` aliases deliberately still resolve to **3.1** — a stored value must not silently change the audio.
+
+**404 disambiguation, forced by custom voices.** The adapter mapped *every* synthesis 404 to `model_not_found`, which was defensible when a 404 could only mean a model. It no longer is: the code is now decided from the provider's own message (`/voice/i` → `voice_not_found`). `voice-validation.js` gained `OPAQUE_IDS` (`voice_...`/`voicekey_...` bypass catalogue membership — they are issued out of band) and `CASE_INSENSITIVE` for gemini, so a lowercase library id is not a false rejection.
+
+**Verified:** `node scripts/probe-gemini-adapter.js` — **13 checks, all pass**, zero spend: registry/default/aliases; both prompt shapes; `audio/l16` only where accepted (and **not** on 3.1); flash-lite streaming; the WAV payload failing loudly; 404 → voice vs model; the 4 800 chunk gate; custom-id and case-insensitive voice validation. `node scripts/probe-gemini-live.js` (paid, a few short renders): 3.8 streamed, 3.8 with an instruction, 3.8 batch, 3.1 batch — all clean even-length s16le; **instruction/plain duration ratio 1.13× against the legacy shape's ~2.7×**, which is the proof that style reached `speech_metadata` instead of the transcript. `probe-voice-validation.js`, `probe-chunk-gate.js`, `probe-chunk-overflow.js`, `probe-engine-split.js`, `probe-elevenlabs-v4-routing.js` all still pass. Dashboard needed no change: the model selector is fed by `nspeechLoadModels`.
+
+**Not built in this pass** — superseded later the same day by the entry above, which wires all three voice features plus the library listing into the adapter and the dashboard. What was true at this point: replication needs two recordings (a 10–30 s source clip AND the same speaker reciting a fixed consent sentence), design/remixing needed their own prompt surface, and `store: true` (200 voices/project, 1-year sliding TTL) versus `store: false` (`voicekey_...`, fixed 7-day TTL) was an open choice — it is now a per-voice parameter.
+
+**Docs:** `docs/providers/gemini.md` rewritten around the two generations (models table with capability matrix, §1.4 prompt-shape trap with the measured durations, §2.1 studio / §2.2 library / §2.3 custom voices with all the TTL and consent rules, §5 limitations corrected — it still claimed "no voice cloning. Period." and a 32k context). `API_REFERENCE.md` engine table and `nSpeech_Spec.md` §3.1 + model-slug row updated.
+
+**Restart required:** registry and adapter are server-side.
+
+### 2026-11-08 — Voxtral: the 15 000-char budget was OpenRouter's; direct is 12 000/min, so chunking now paces
+
+**Asked:** "Mistral seems to have issues with long texts. Do we have the chunking in place?" It was in place and wrong. A 12 488-char post (`logs/main-0.log`, 2026-11-08 09:20) went out as **one unchunked request** and answered `429 rate_limited` (code 1300) in 375 ms.
+
+**Root cause — a limit copied across transports.** `MistralAdapter.maxChars` was a flat `15000`, taken from the 2026-10-31 OpenRouter measurement. Direct wins whenever `MISTRAL_API_KEY` exists, and the direct API has a lower ceiling, so the gate could never fire on anything Mistral would accept: 12 488 < 15 000, one request, refused.
+
+**The real ceiling, measured (`scripts/probe-mistral-size-limit.js`, new).** Mistral documents **no** input-length limit for speech generation — the limits page lists only expressiveness, phonemes, tags and the reference clip. The cap is a rate limit the headers name:
+
+```
+x-ratelimit-limit-input-characters-minute: 12000
+x-ratelimit-remaining-input-characters-minute: <12000 − spent>
+```
+
+| request | result |
+|---|---|
+| 500, then 4 000 | both 200; the second reports `remaining: 7500` (= 12 000 − 4 500) |
+| 8 000 in that state | 429 — `remaining: 7500`, refused for being larger than the remainder |
+| 12 000 from a fresh window | 429, `remaining: 11999` |
+| 11 000, then 1 500 nineteen seconds later | first 200 in 19 s, second **429** with `remaining: 1000` |
+
+So a single request is capped at 11 999 chars, and **accepted requests spend the window** — it is a budget, not a burst guard.
+
+**Why a smaller `maxChars` alone would not have fixed it.** The last row is the whole design constraint: a chunk renders far faster than the window refills (11 000 chars → 1 272 s of audio in 19 s, ~64× real time), so the chunker's back-to-back submissions guarantee chunk 2 a 429 — *after* chunk 1 has been rendered and paid for. Lowering the budget converts "fails immediately" into "fails expensively", which is worse.
+
+**Built:** `maxChars` is transport-aware — **11 000** direct (1 000 under the window: covers the delivery tags `tagText` adds to `input`, the field actually billed, plus a concurrent request), 15 000 OpenRouter (unchanged, still the verified size there). `windowWaitMs(entries, pending, limit, now)` is the pacing rule as pure arithmetic — oldest-first freeing, so the wait ends the moment enough of the window has aged out — and `_reserveChars()` spends the budget before `_directStream` fetches, sleeping when it does not fit and rejecting on abort. A request larger than a whole window throws rather than sleeping forever: that is an unreachable chunker bug, not a pacing problem. Pacing lives in the adapter because only the adapter knows the budget it is spending; `chunking.js` still submits chunks back to back (noted in its docblock).
+
+**Verified:** `node scripts/probe-voxtral-adapter.js` — **50 checks, all pass**, including the new transport-aware limits (11 000 direct / 15 000 OpenRouter, and the reported 12 488-char text now chunking) and the pacing arithmetic (the 11 000-then-1 500 case waits 41 000 ms; two entries free the oldest one at its own expiry; a request over the limit throws). `node scripts/probe-mistral-chunking-live.js 12488` (new, directed at the real gate → planner → adapter path, ~$0.16): **2 chunks, 779 s of audio, 71 s wall** — chunk 1 alone is 19 s, so ~49 s of that was the deliberate wait, which is the pacing working.
+
+**Docs:** `docs/providers/mistral.md` §9 rewritten (two ceilings, the four observations, the consequence that a 24 000-char document cannot finish in under two minutes either way) and its generation-speed row corrected — `~90× real time … streamed in ~1 s` was time-to-first-byte, not a full render. `API_REFERENCE.md` and `nSpeech_Spec.md` §4.5 state the split limit and the pacing.
+
+**Restart required:** the adapter change is server-side.
+
 ### 2026-11-06 — Breeze TTS 2 evaluated and parked (German claimed, sounds bad)
 
 **Asked:** look at `huggingface.co/BreezeBlue/Breeze-TTS-2`. **Verdict: parked, not integrated** — no code touched, no registry entry, no docs page. Recorded here so a future session does not re-run the evaluation.
@@ -855,6 +1319,7 @@ Proven live: `model: "minimax"` logged `defaults applied {engine: minimax}`, whi
 | `docs/providers/xai.md` | Cloud — xAI |
 | `docs/providers/mistral.md` | Cloud — Voxtral TTS 3 (Mistral, via OpenRouter) |
 | `docs/providers/supertonic.md` | Local — Supertonic 3 (ONNX, CPU, archived) |
+| `docs/providers/zonos3.md` | Local — ZONOS3-Mini (C++/ggml binary, 43 languages, cloning without a transcript) |
 
 Every engine in `server/engine/registry.json` and every provider in `server/cloud/registry.js` must have a doc here. When an engine is retired, its doc goes with it (`dots.md`, removed 2026-09-10).
 
@@ -868,7 +1333,7 @@ Every engine in `server/engine/registry.json` and every provider in `server/clou
 - **LLM-native codebase:** Structure optimized for LLM parsing, not human conventions.
 - **Zero dependencies:** Standard library first. Dependencies only when truly necessary.
 - **.env is NEVER committed:** API keys stay local.
-- **Never start/stop the server:** The assistant must NEVER run `npm start`, restart, or kill the nSpeech server. If a restart is needed, ask the user to do it.
+- **Restarting the server is allowed — through nPM, and only through nPM.** The user granted standing permission on 2026-11-15: `POST http://127.0.0.1:9333/api/services/nspeech/restart` (nPM is the service supervisor on :9333; its `/api/services` lists every service with key, pid and port). Never run `npm start` or kill the process directly — nPM owns the lifecycle, logs and restart accounting. A 409 `ALREADY_RUNNING` from `/start` is not a failure; use `/restart`.
 
 ### Submodules — keep them current
 
@@ -892,4 +1357,4 @@ Three submodules. Each is a separate repo this project only *consumes*:
 
 ---
 
-*Last updated: 2026-11-05*
+*Last updated: 2026-11-15*

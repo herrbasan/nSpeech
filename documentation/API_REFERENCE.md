@@ -21,9 +21,12 @@ STT runs in a dedicated local CPU worker (`venv/stt`): faster-whisper large-v3 i
 | GET | `/v1/speech/dialogue/:id` | The manifest of a dialogue render (turns, chars, durations, cache) |
 | POST | `/v1/audio/speech/clone` | One-shot TTS from uploaded reference (no persistence) |
 | GET | `/v1/voices` | List voices on current (or `?engine=`) engine |
+| GET | `/v1/voices/library` | Provider's extended catalogue, filtered (`language`, `accent`, `gender`, …) |
 | POST | `/v1/voices/clone` | Persist a cloned voice (multipart) |
+| POST | `/v1/voices/design` | Create a voice from a description (`base_voice` = remix) |
 | POST | `/v1/voices/preview` | Temporary clone + preview audio (multipart) |
 | POST | `/v1/voices/mix` | Blend two voices (JSON) |
+| GET | `/v1/controls` | Steering-control catalogue (`?engine=`), for engines that have one; 501 otherwise |
 | POST | `/v1/voices/preset` | Create/update a voice preset (JSON) |
 | DELETE | `/v1/voices/:voice_id` | Delete a voice or preset |
 | POST | `/v1/admin/engine` | Select the engine the dashboard works with (SSE progress) |
@@ -226,7 +229,7 @@ When `input` exceeds the engine's per-request char limit, nSpeech transparently 
 | `chunk_overlap` | int | `1` | Number of trailing paragraphs prepended as overlap in batch mode. |
 | `cache` | boolean | `true` | Stitch only. Persist the completed render and serve an identical repeat from disk instead of re-spending quota. `false` bypasses both lookup and store for that request. |
 
-Engine char limits (model-aware): eleven_v4_turbo 9600, eleven_v3 4800, eleven_v4 9600, eleven_multilingual_v2 9600, eleven_flash_v2_5 38400, MiniMax ~9800, Gemini ~4800, xAI ~14800, Voxtral 15000, local engines unlimited. The chunk gate uses the same model-aware limit the planner splits against, so a text over the selected model's limit is always chunked rather than sent as one over-limit request. ElevenLabs v4 models have no speed/style control (values are ignored with a warning); the ElevenLabs default is `eleven_v4_turbo`. Voxtral has no speed control either — pace tags replace it.
+Engine char limits (model-aware): eleven_v4_turbo 9600, eleven_v3 4800, eleven_v4 9600, eleven_multilingual_v2 9600, eleven_flash_v2_5 38400, MiniMax ~9800, Gemini ~4800, xAI ~14800, Voxtral 11000 direct / 15000 OpenRouter, local engines unlimited. The chunk gate uses the same model-aware limit the planner splits against, so a text over the selected model's limit is always chunked rather than sent as one over-limit request. ElevenLabs v4 models have no speed/style control (values are ignored with a warning); the ElevenLabs default is `eleven_v4_turbo`. Voxtral has no speed control either — pace tags replace it. Voxtral's direct transport also enforces a rolling **12 000 input characters per minute**: the adapter reserves each request's characters against that window and paces chunks, because a chunk renders far faster than the window refills (11 000 chars in ~19 s) and unreserved back-to-back chunks would 429 after the first one is already paid for.
 
 **Stream vs stitch:** `stream` (default) uses simple chunks with silence padding — first byte early, no overlap. `stitch` renders everything before first byte but produces seamless joints: the overlap paragraph is generated as part of each next chunk (warming the engine's prosody), located in the audio via **forced alignment constrained to the known text** (word count is mathematically guaranteed), trimmed at the exact word boundary snapped to the nearest zero crossing (click-free cut), and faded in. Alignment runs on nSpeech's own CPU worker — no external service, unaffected by engine switching anywhere.
 
@@ -379,9 +382,10 @@ The `model` field selects a provider. Each provider has different strengths, pri
 |---|---|---|---|---|---|
 | `"nspeech"` | Local GPU | Privacy, offline, unlimited use | <1s | ✅ (engine-dependent) | Unlimited |
 | `"supertonic"` | Local CPU | 31 languages, no GPU, 44.1 kHz, 10 fixed voices | ~1.5s (0.8s at 4 steps) | — | Unlimited |
+| `"zonos3"` | Local binary (ggml) | 43 languages, 44.1 kHz, cloning with no transcript, 65 steering directions | ~0.4s streamed | ✅ (no transcript needed) | 4K chars/chunk |
 | `"minimax"` | Cloud | Best quality, sound effects, 332+ voices | ~1s | ✅ ($1.50/voice) | 10K chars |
 | `"elevenlabs"` | Cloud | Voice consistency, 32 languages | ~1s | ✅ (instant) | 5K chars |
-| `"gemini"` | Cloud | 80+ languages, auto-detect | ~1s | — | 5K chars |
+| `"gemini"` | Cloud | 80+ languages, auto-detect, voice replication library | ~1s | via `POST /v1beta/voices` (not wired yet) | 5K chars |
 | `"xai"` | Cloud | Grok integration | ~1s | ✅ | 5K chars |
 | `"mistral"` | Cloud | Cheapest per char ($13/M), 35+ languages, emotion/pace tags | <1s | ✅ direct (`ref_audio`) | 15K chars |
 
@@ -461,7 +465,7 @@ Presets appear in `GET /v1/voices` alongside built-in and cloned voices. When us
 
 ### `POST /v1/voices/clone`
 
-Multipart: `name`, `audio` (wav/mp3/...), `prompt_text` (optional), `model` (optional).
+Multipart: `name`, `audio` (wav/mp3/...), `prompt_text` (optional), `model` (optional), `description` (optional), and — for engines that require it — **`consent_audio`** (a second clip; Gemini only).
 
 ```json
 {"voice_id": "my_voice", "name": "my_voice", "category": "cloned", "engine": "minimax"}
@@ -469,9 +473,40 @@ Multipart: `name`, `audio` (wav/mp3/...), `prompt_text` (optional), `model` (opt
 
 Engines that cannot clone refuse with **`501 cloning_not_supported`** before writing anything: `supertonic` publishes no speaker encoder (its voices are style JSONs — drop one in `venv/supertonic/voices/` instead). The refusal happens ahead of the upload being persisted, so no stray `.wav` can appear in the voice dir and be listed as a voice that could never synthesise.
 
+**Gemini voice replication** is the one engine that needs two clips: `audio` (10–30 s of the speaker) and `consent_audio` (the same adult speaker reciting the consent sentence). Without the second, the request fails **`400 consent_audio_required`** and the sentence is named in the message. `store` (multipart string, default `true`) selects a persistent `voice_...` or a 7-day `voicekey_...`. Nothing is written to disk: the voice lives at Google.
+
+### `POST /v1/voices/design`
+
+JSON: `prompt` (required), `name`, `base_voice`, `language_code`, `gender`, `store`, `description`.
+
+Creates a voice from a description — no recording. With `base_voice` it is the "remixing" variant. Returns the created id and, for Gemini, the free `sample_audio` the provider generates:
+
+```json
+{"voice_id": "voice_u8vmonfq8gnj", "name": "Warm Astronomer", "voice_type": "gemini_prompted",
+ "engine": "gemini", "store": true, "base_voice": null,
+ "sample_audio": "data:audio/wav;base64,<...>"}
+```
+
+`501 design_not_supported` on engines without the capability.
+
+### `GET /v1/voices/library`
+
+A provider's extended catalogue, always filtered: `language`, `region`, `accent`, `gender`, `persona`, `context`, `page_size` (default 200, max 1000), `page_token`.
+
+```json
+{"voices": [{"voice_id": "de_deep_1", "name": "Deep DE", "voice_type": "gemini_library",
+             "language": "de-DE", "accent": "Standard German", "gender": "male",
+             "persona": "Narrator", "description": "..."}],
+ "next_page_token": null}
+```
+
+Gemini's Extended Voice Library is 2 114 prebuilt voices — kept out of `/v1/voices` because it would bury the 30 studio voices, and because the metadata (`language_code`, `accent`, `persona`) is the point. `501 library_not_supported` elsewhere.
+
 ### `POST /v1/voices/preview`
 
 Same multipart shape as clone, but voice is not persisted. Returns streaming MP3 audio so the client can hear the cloned voice before saving. ElevenLabs and MiniMax clone to a temporary voice, generate preview, then discard. Refused with the same `501` on engines without cloning.
+
+**Gemini refuses with `501 preview_not_supported`**: replication would have to create a real voice resource, and a `store: false` key cannot be deleted — it lingers for its 7-day TTL. Create the voice, then preview it from the list; a designed voice also returns a free sample.
 
 ### `POST /v1/voices/mix`
 
@@ -479,11 +514,11 @@ Same multipart shape as clone, but voice is not persisted. Returns streaming MP3
 {"name": "my_blend", "voice_a": "af_heart", "voice_b": "af_bella", "ratio": 0.5}
 ```
 
-Kokoro only. Cloud adapters return an error.
+Kokoro only. Cloud adapters return an error. Gemini points at `base_voice` in `/v1/voices/design`.
 
 ### `DELETE /v1/voices/:voice_id`
 
-Removes the voice. Cloud adapters call the provider's delete endpoint.
+Removes the voice. Cloud adapters call the provider's delete endpoint. Gemini accepts only `voice_...` ids — prebuilt studio names and stateless `voicekey_...` are refused with a message saying why.
 
 ---
 

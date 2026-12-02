@@ -91,12 +91,13 @@ nSpeech is a multi-engine Text-to-Speech service with a unified OpenAI-compatibl
 |--------|------|------|------|--------|
 | **Kokoro** | Local (ONNX, CPU — `gpu:false`) | ~500MB | Always-resident workhorse; survives engine switches | Active |
 | **Supertonic 3** | Local (ONNX, CPU — `gpu:false`) | 0 VRAM (~380MB RAM) | 31 languages, 44.1 kHz native, 10 fixed voices; no cloning, archived upstream | Active |
+| **ZONOS3-Mini** | Local (C++/ggml binary — `kind: binary`) | ~0.9GB VRAM, or 1.8GB RAM on CPU | 43 languages, 44.1 kHz, 800M MoE, zero-shot cloning with no transcript, 65 steering directions; needs an explicit `language` and a local CMake+rust build | Active (2026-11-15) |
 | **F5-TTS** | Local (PyTorch) | ~1-2GB EN + 1.35GB DE | Primary GPU quality engine — bilingual EN/DE (auto language routing) | Active |
 | **Chatterbox Turbo** | Local (PyTorch) | ~2GB | GPU alternative (paralinguistic tags) | Active |
 | **VibeVoice** | Local (PyTorch) | ~4-6GB | Multi-speaker dialogue | Parked (flat delivery) |
 | **MiniMax** | Cloud | — | High-quality cloud option | Active |
 | **ElevenLabs** | Cloud | — | Premium cloud option | Active |
-| **Gemini** | Cloud | — | Instruction-driven style | Active |
+| **Gemini** | Cloud | — | Instruction-driven style; 3.8 Flash / Flash-Lite (transcript + `speech_metadata`) with 3.1 preview legacy | Active |
 | **xAI** | Cloud | — | Alternative cloud option | Active |
 | **Fish S2** | Cloud | — | Evaluation parked (solid, monotone); cloud fallback. Free tier `s2.1-pro-free` | Fallback |
 | **Voxtral TTS 3** | Cloud (via OpenRouter) | — | Cheapest per char ($13/M), 35+ languages, emotion/pace tags. No cloning on this route | Active |
@@ -192,7 +193,7 @@ Each cloud provider registers a **model catalog** — the single source of truth
 |--------|---------|----------------|--------|
 | `minimax` | MiniMaxAdapter | `minimax_speech_2_8_turbo` | `minimax_speech_2_8_turbo`, `minimax_speech_2_8_hd`, `minimax_speech_2_6_hd`, `minimax_speech_2_6_turbo` |
 | `elevenlabs` | ElevenLabsAdapter | `eleven_v4_turbo` | `eleven_v4_turbo`, `eleven_v4`, `eleven_v3`, `eleven_multilingual_v2`, `eleven_flash_v2_5`, `eleven_flash_v2`, `eleven_turbo_v2_5`, `eleven_turbo_v2` |
-| `gemini` | GeminiAdapter | `gemini-3.1-flash-tts-preview` | `gemini-3.1-flash-tts-preview`, `gemini_3_1_flash_tts` |
+| `gemini` | GeminiAdapter | `gemini-3.8-flash-tts` | `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`, `gemini_3_1_flash_tts*`, `gemini_3_8_flash_tts`, `gemini_3_8_flash_lite_tts` |
 | `xai` | XaiAdapter | `xai_grok_tts_1` | `xai_grok_tts_1`, `xai_grok_tts_1_hd` |
 | `fish` | FishAdapter | `fish_s2_1_pro_free` | `fish_s2_1_pro_free`, `fish_s2_1_pro`, `fish_s2_pro`, `fish_s1` |
 | `mistral` | MistralAdapter | `mistral_voxtral_mini_tts_3` | `mistral_voxtral_mini_tts_3` (+ aliases `voxtral`, `voxtral_mini_tts_3`, `mistral_voxtral`) |
@@ -201,7 +202,9 @@ Provider-native model names are explicit (no underscore→hyphen normalization):
 
 ### 4.5 server/chunking.js — Auto-Chunking for Long-Form TTS
 
-Cloud engines have per-request text limits (ElevenLabs ~5000, MiniMax 10000, xAI 15000, Voxtral 15000). When client text exceeds the engine's limit, `speech.js` routes through the chunking module instead of calling `generatePcmStream()` directly.
+Cloud engines have per-request text limits (ElevenLabs ~5000, MiniMax 10000, xAI 15000, Voxtral 11000 on the direct transport). When client text exceeds the engine's limit, `speech.js` routes through the chunking module instead of calling `generatePcmStream()` directly.
+
+An engine can also pace itself. Voxtral's direct transport is limited to 12 000 input characters per rolling minute, so `MistralAdapter._reserveChars()` holds each request until its characters fit the window — the chunker splits, the adapter throttles. Without it, chunk 2 would 429 seconds after chunk 1 was rendered and paid for.
 
 **Flow:**
 
@@ -463,7 +466,7 @@ Clients see a flat list with three categories:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `model` | string | ✅ | Engine selector. `"nspeech"` (dashboard-selected), `"minimax"`, `"elevenlabs"`, `"gemini"`, `"xai"`, or local engine name. |
+| `model` | string | ✅ | Engine selector. `"nspeech"` (dashboard-selected), `"minimax"`, `"elevenlabs"`, `"gemini"`, `"xai"`, or local engine name. Gemini also accepts `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts` and `gemini-3.1-flash-tts-preview` as model slugs. |
 | `input` | string | ✅ | Text to speak. |
 | `voice` | string | — | Voice ID. May be native, cloned, or preset. |
 | `response_format` | string | — | `mp3` (default), `opus`, `aac`, `flac`, `wav`, `pcm`, `pcm_f32` |
